@@ -10,15 +10,24 @@ from typing import Any
 
 from binscope import __version__
 from binscope.models import ComponentEntry, VulnerabilityMatch
+from binscope.vuln.updater import BUNDLED_OFFLINE_DB_PATH, get_active_vuln_db_path
 from binscope.vuln.version import version_in_range
 
-DEFAULT_OFFLINE_DB_PATH = Path(__file__).resolve().parent / "data" / "offline_cves.json"
+DEFAULT_OFFLINE_DB_PATH = BUNDLED_OFFLINE_DB_PATH
 MAX_DB_AGE_DAYS = 120
 
 
+def _purl_base(purl: str) -> str:
+    """Strip @version and ?qualifiers from a Package URL for package identity comparison."""
+    p = purl.split("?", 1)[0].strip().lower()
+    if "@" in p:
+        p = p.rsplit("@", 1)[0]
+    return p
+
+
 def load_offline_cve_db(db_path: str | Path | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Load offline CVE advisory database and return (advisories, metadata_with_freshness)."""
-    path = Path(db_path) if db_path else DEFAULT_OFFLINE_DB_PATH
+    """Load active offline CVE advisory database and return (advisories, metadata_with_freshness)."""
+    path = get_active_vuln_db_path(db_path)
     raw = json.loads(path.read_text(encoding="utf-8"))
     ts_str = str(raw.get("database_timestamp", ""))
     freshness_warn = ""
@@ -28,23 +37,26 @@ def load_offline_cve_db(db_path: str | Path | None = None) -> tuple[list[dict[st
             dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
             age_days = max(0, (datetime.now(timezone.utc) - dt).days)
             if age_days > MAX_DB_AGE_DAYS:
-                freshness_warn = f"Offline CVE database is {age_days} days old (last updated {ts_str}); consider updating."
+                freshness_warn = f"Offline CVE database is {age_days} days old (last updated {ts_str}); consider updating via 'binscope update-db'."
         except ValueError:
             freshness_warn = f"Unparseable CVE database timestamp: {ts_str}"
+    advs = list(raw.get("advisories", []))
     meta = {
         "database_path": str(path),
         "database_timestamp": ts_str,
         "age_days": age_days,
+        "advisory_count": len(advs),
+        "kev_count": sum(1 for a in advs if a.get("kev") and not a.get("withdrawn")),
         "freshness_warning": freshness_warn,
     }
-    return list(raw.get("advisories", [])), meta
+    return advs, meta
 
 
 def match_offline_vulnerabilities(
     components: list[ComponentEntry],
     db_path: str | Path | None = None,
 ) -> tuple[list[VulnerabilityMatch], dict[str, Any]]:
-    """Match identified components strictly by ecosystem, normalized package name, AND version range."""
+    """Match identified components strictly by PURL/CPE or (ecosystem, package) AND verified version range."""
     advisories, db_meta = load_offline_cve_db(db_path)
     matches: list[VulnerabilityMatch] = []
     seen: set[tuple[str, str, str]] = set()
@@ -55,22 +67,43 @@ def match_offline_vulnerabilities(
             continue
         comp_name = comp.name.lower().strip()
         comp_eco = comp.ecosystem.lower().strip()
+        comp_purl_b = _purl_base(comp.purl) if comp.purl else ""
+        comp_cpe = comp.cpe.lower().strip() if comp.cpe else ""
+
         for adv in advisories:
+            if adv.get("withdrawn"):
+                continue
+
+            adv_purl_b = _purl_base(str(adv.get("purl", "")))
+            adv_cpe = str(adv.get("cpe", "")).lower().strip()
             adv_pkg = str(adv.get("package", "")).lower().strip()
             adv_eco = str(adv.get("ecosystem", "")).lower().strip()
-            if adv_eco and comp_eco and adv_eco != comp_eco:
+
+            pkg_matched = False
+            if comp_purl_b and adv_purl_b and comp_purl_b == adv_purl_b:
+                pkg_matched = True
+            elif comp_cpe and adv_cpe and comp_cpe == adv_cpe:
+                pkg_matched = True
+            elif adv_pkg == comp_name and (not adv_eco or not comp_eco or adv_eco == comp_eco):
+                pkg_matched = True
+
+            if not pkg_matched:
                 continue
-            if adv_pkg != comp_name:
-                continue
+
             affected_range = str(adv.get("affected_range", ""))
             if not affected_range or not version_in_range(comp.version, affected_range):
                 continue
 
             cve_id = str(adv.get("cve_id", ""))
-            key = (cve_id, comp.name, comp.version)
-            if key in seen:
+            aliases = [str(a) for a in (adv.get("aliases") or []) if a]
+            all_ids = [cve_id] + aliases
+            if any((aid, comp.name, comp.version) in seen for aid in all_ids):
                 continue
-            seen.add(key)
+            seen.add((cve_id, comp.name, comp.version))
+            for aid in aliases:
+                seen.add((aid, comp.name, comp.version))
+
+            epss_val = adv.get("epss_score")
             matches.append(
                 VulnerabilityMatch(
                     cve_id=cve_id,
@@ -82,6 +115,10 @@ def match_offline_vulnerabilities(
                     confidence=round(min(0.99, comp.confidence), 2),
                     source="offline_db",
                     summary=str(adv.get("summary", "")),
+                    purl=comp.purl or str(adv.get("purl", "")),
+                    kev=bool(adv.get("kev", False)),
+                    epss_score=float(epss_val) if epss_val is not None else None,
+                    aliases=aliases,
                 )
             )
 

@@ -10,6 +10,14 @@ from collections.abc import Callable
 from binscope import __version__
 from binscope.analyzers.apk import analyze_apk_or_zip
 from binscope.analyzers.asar import analyze_asar
+from binscope.analyzers.containers import (
+    analyze_aab,
+    analyze_deb_package,
+    analyze_dex_file,
+    analyze_identified_container,
+    analyze_tar_or_oci,
+    analyze_zip_oci,
+)
 from binscope.analyzers.elf import analyze_elf
 from binscope.analyzers.indicators import load_binary_file, scan_indicators
 from binscope.analyzers.jar import analyze_jar
@@ -22,9 +30,11 @@ from binscope.integrations.yara_engine import scan_with_yara
 from binscope.intelligence import apply_suppressions, consolidate_and_calibrate_findings, load_suppressions
 from binscope.models import ArtifactReport
 from binscope.perf import (
+    ScanCheckpoint,
     ScanController,
     get_logger,
     get_resource_profile,
+    stream_all_hashes,
     stream_file_hashes,
 )
 from binscope.rules.capabilities import compute_risk_score, evaluate_all_rules, load_custom_rules
@@ -32,6 +42,7 @@ from binscope.safety import ArchiveBudget
 from binscope.serialization import report_from_dict
 from binscope.utils import (
     check_extension_mismatch,
+    compute_all_hashes,
     compute_hashes,
     detect_artifact_type,
     shannon_entropy,
@@ -39,8 +50,36 @@ from binscope.utils import (
 from binscope.verify import verify_artifact_signature
 from binscope.vuln.matcher import match_offline_vulnerabilities, query_osv_vulnerabilities
 
-SCHEMA_VERSION = "1.1.0"
-SUPPORTED_EXTENSIONS = {".exe", ".dll", ".pyd", ".sys", ".so", ".elf", ".dylib", ".node", ".asar", ".apk", ".jar", ".war", ".wasm", ".zip", ".whl"}
+SCHEMA_VERSION = "1.2.0"
+SUPPORTED_EXTENSIONS = {
+    ".exe",
+    ".dll",
+    ".pyd",
+    ".sys",
+    ".obj",
+    ".so",
+    ".elf",
+    ".dylib",
+    ".node",
+    ".asar",
+    ".apk",
+    ".aab",
+    ".dex",
+    ".jar",
+    ".war",
+    ".wasm",
+    ".zip",
+    ".whl",
+    ".tar",
+    ".tgz",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".deb",
+    ".rpm",
+    ".7z",
+    ".msi",
+}
 
 
 def analyze_bytes(
@@ -54,11 +93,22 @@ def analyze_bytes(
     yara_timeout: float = 10.0,
     cve_db_path: str | Path | None = None,
     online_osv: bool = False,
-    precomputed_hashes: tuple[str, str] | None = None,
+    precomputed_hashes: tuple[str, str] | tuple[str, str, str] | None = None,
 ) -> ArtifactReport:
     """Analyze an in-memory artifact buffer and return a populated ArtifactReport."""
     active_budget = budget or ArchiveBudget()
-    sha256, md5 = precomputed_hashes if precomputed_hashes else compute_hashes(data)
+    if precomputed_hashes and len(precomputed_hashes) == 3:
+        sha256, md5, sha512 = precomputed_hashes  # type: ignore[misc]
+        extra_hashes: dict[str, str] = {}
+    elif precomputed_hashes:
+        sha256, md5 = precomputed_hashes  # type: ignore[misc]
+        sha512 = ""
+        extra_hashes = {}
+    else:
+        all_h = compute_all_hashes(data)
+        sha256, md5, sha512 = all_h["sha256"], all_h["md5"], all_h["sha512"]
+        extra_hashes = {"blake3": all_h["blake3"]} if "blake3" in all_h else {}
+
     atype = detect_artifact_type(target_name, data)
     mismatch = check_extension_mismatch(target_name, atype) if depth == 0 else None
 
@@ -70,6 +120,7 @@ def analyze_bytes(
         file_size=len(data),
         sha256=sha256,
         md5=md5,
+        sha512=sha512,
         overall_entropy=shannon_entropy(data[: 4 * 1024 * 1024]),
         artifact_type=atype,
         format_mismatch=mismatch,
@@ -120,15 +171,33 @@ def analyze_bytes(
         report.indicators = scan_indicators(data)
     elif atype == "wasm":
         analyze_wasm(data, report)
+    elif atype == "dex":
+        analyze_dex_file(data, report)
     elif atype == "asar":
         analyze_asar(data, report, nested_analyzer=_nested_cb, budget=active_budget)
     elif atype == "jar":
         analyze_jar(data, report, nested_analyzer=_nested_cb, budget=active_budget)
+    elif atype == "aab":
+        analyze_aab(data, report, nested_analyzer=_nested_cb, budget=active_budget)
+    elif atype == "deb":
+        analyze_deb_package(data, report, nested_analyzer=_nested_cb, budget=active_budget)
+    elif atype == "tar":
+        analyze_tar_or_oci(data, report, nested_analyzer=_nested_cb, budget=active_budget)
+    elif atype == "oci":
+        if data[:2] == b"PK":
+            analyze_zip_oci(data, report, nested_analyzer=_nested_cb, budget=active_budget)
+        else:
+            analyze_tar_or_oci(data, report, nested_analyzer=_nested_cb, budget=active_budget)
+    elif atype in {"rpm", "7z", "msi", "coff"}:
+        analyze_identified_container(data, report, atype)
     elif atype in {"apk", "whl", "zip"}:
         analyze_apk_or_zip(data, report, is_apk=(atype == "apk"), nested_analyzer=_nested_cb, budget=active_budget)
     else:
         report.indicators = scan_indicators(data)
         report.warnings.append("Unrecognized binary format; ran generic string/IOC scan")
+
+    if extra_hashes:
+        report.format_details.setdefault("hashes", {}).update(extra_hashes)
 
     report.signature = verify_artifact_signature(
         data,
@@ -193,7 +262,7 @@ def analyze_file(
         raise FileNotFoundError(f"Artifact not found: {p}")
 
     profile = get_resource_profile(profile_name)
-    sha256, md5, file_size = stream_file_hashes(p)
+    sha256, md5, sha512, file_size, blake3_hex = stream_all_hashes(p)
     if file_size > profile.max_file_bytes:
         raise ValueError(
             f"File '{p.name}' ({file_size:,} bytes) exceeds profile '{profile.name}' limit ({profile.max_file_bytes:,} bytes)"
@@ -230,8 +299,10 @@ def analyze_file(
         yara_timeout=yara_timeout,
         cve_db_path=cve_db_path,
         online_osv=online_osv,
-        precomputed_hashes=(sha256, md5),
+        precomputed_hashes=(sha256, md5, sha512),
     )
+    if blake3_hex:
+        report.format_details.setdefault("hashes", {})["blake3"] = blake3_hex
 
     if rea_bundle_path:
         report.rea_references = load_rea_evidence_bundle(rea_bundle_path, report)
@@ -296,6 +367,7 @@ def scan_directory(
     json_logs: bool = False,
     isolated_workers: bool = False,
     follow_symlinks: bool = False,
+    checkpoint: ScanCheckpoint | None = None,
 ) -> list[ArtifactReport]:
     """Audit a directory using bounded parallel workers, content-addressed cache, and duplicate deduplication."""
     root = Path(dir_path)
@@ -339,6 +411,7 @@ def scan_directory(
     # Streaming SHA-256 deduplication across directory entries
     hashed_entries: list[tuple[Path, str, str]] = []
     unique_by_key: dict[tuple[str, str], tuple[Path, str]] = {}
+    results_by_key: dict[tuple[str, str], ArtifactReport] = {}
     for cand, rel_name in candidates:
         if ctrl.is_cancelled:
             break
@@ -348,10 +421,20 @@ def scan_directory(
             continue
         dedup_key = (sha, cand.suffix.lower())
         hashed_entries.append((cand, rel_name, sha))
+        if checkpoint is not None and checkpoint.is_done(rel_name, sha):
+            cache_hit = ScanCache(cache_dir=cache_dir, enabled=use_cache).get(
+                sha,
+                rules_path=rules_path,
+                yara_path=yara_path,
+                cve_db_path=cve_db_path,
+                target_name=rel_name,
+                target_path=str(cand.resolve()),
+            )
+            if cache_hit is not None:
+                results_by_key.setdefault(dedup_key, cache_hit)
+                continue
         if dedup_key not in unique_by_key:
             unique_by_key[dedup_key] = (cand, rel_name)
-
-    results_by_key: dict[tuple[str, str], ArtifactReport] = {}
 
     def _scan_unique(key: tuple[str, str], item: tuple[Path, str]) -> tuple[tuple[str, str], ArtifactReport | None]:
         if ctrl.is_cancelled:
@@ -382,6 +465,8 @@ def scan_directory(
             k, rep = _scan_unique(key, item)
             if rep is not None:
                 results_by_key[k] = rep
+                if checkpoint is not None:
+                    checkpoint.mark_done(item[1], rep.sha256)
             completed += 1
             if progress_cb:
                 progress_cb(completed, len(unique_by_key), item[1])
@@ -411,6 +496,8 @@ def scan_directory(
                     logger.warning("Process worker error recovering artifact '%s': %s", rel_name, exc)
                     rep = _build_partial_failure_report(cand_path, rel_name, str(exc))
                 results_by_key[k] = rep
+                if checkpoint is not None:
+                    checkpoint.mark_done(rel_name, rep.sha256)
                 completed += 1
                 if progress_cb:
                     progress_cb(completed, len(unique_by_key), rel_name)
@@ -428,6 +515,8 @@ def scan_directory(
                     rep = _build_partial_failure_report(cand_path, rel_name, str(exc))
                 if rep is not None:
                     results_by_key[k] = rep
+                    if checkpoint is not None:
+                        checkpoint.mark_done(rel_name, rep.sha256)
                 completed += 1
                 if progress_cb:
                     progress_cb(completed, len(unique_by_key), rel_name)

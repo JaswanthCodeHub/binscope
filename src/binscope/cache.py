@@ -10,6 +10,7 @@ from pathlib import Path
 from binscope import __version__
 from binscope.models import ArtifactReport
 from binscope.serialization import report_from_dict
+from binscope.vuln.updater import get_active_vuln_db_path
 
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "binscope" / "v1"
 
@@ -17,7 +18,8 @@ DEFAULT_CACHE_DIR = Path.home() / ".cache" / "binscope" / "v1"
 def _rules_fingerprint(rules_path: str | Path | None, yara_path: str | Path | None, cve_db_path: str | Path | None) -> str:
     h = hashlib.sha256()
     h.update(__version__.encode("utf-8"))
-    for p in (rules_path, yara_path, cve_db_path):
+    active_cve_db = get_active_vuln_db_path(cve_db_path)
+    for p in (rules_path, yara_path, active_cve_db):
         if p:
             fp = Path(p)
             if fp.is_file():

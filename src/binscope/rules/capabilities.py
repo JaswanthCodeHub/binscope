@@ -423,9 +423,9 @@ def _evaluate_asar_and_apk(report: ArtifactReport) -> list[Finding]:
                 )
             )
 
-    elif report.artifact_type == "apk":
+    elif report.artifact_type in {"apk", "aab"}:
         manifest = report.format_details.get("manifest", {})
-        if report.hardening.signed is False:
+        if report.artifact_type == "apk" and report.hardening.signed is False:
             findings.append(
                 Finding(
                     rule_id="APK-UNSIGNED",
@@ -716,6 +716,34 @@ def _evaluate_signature(report: ArtifactReport) -> list[Finding]:
                 evidence=[EvidenceItem("header", sig.scheme, sig.details)],
             )
         ]
+    if sig.status == "expired":
+        return [
+            Finding(
+                rule_id="SIG-EXPIRED",
+                title=f"Cryptographic {sig.scheme} certificate has expired",
+                severity="medium",
+                category="supply-chain",
+                description=sig.details or "Signature digest is intact, but signing certificate validity window has expired.",
+                recommendation="Re-sign artifact with an active code-signing certificate or inspect countersignature timestamp.",
+                confidence="observed",
+                confidence_score=0.95,
+                evidence=[EvidenceItem("header", sig.scheme, f"signer={sig.signer or 'unknown'}; {sig.details}")],
+            )
+        ]
+    if sig.status == "revoked":
+        return [
+            Finding(
+                rule_id="SIG-REVOKED",
+                title=f"Cryptographic {sig.scheme} certificate has been revoked",
+                severity="critical",
+                category="supply-chain",
+                description=sig.details or "Certificate trust store indicates signing certificate was revoked.",
+                recommendation="Block deployment immediately and investigate compromised signing credentials.",
+                confidence="observed",
+                confidence_score=0.99,
+                evidence=[EvidenceItem("header", sig.scheme, sig.details)],
+            )
+        ]
     if sig.status == "untrusted":
         return [
             Finding(
@@ -734,23 +762,57 @@ def _evaluate_signature(report: ArtifactReport) -> list[Finding]:
 def _evaluate_vulnerabilities_and_yara(report: ArtifactReport) -> list[Finding]:
     findings: list[Finding] = []
     for v in report.vulnerabilities:
+        base_sev = v.severity if v.severity in SEVERITY_ORDER else "high"
+        kev_tag = " [CISA-KEV]" if getattr(v, "kev", False) else ""
+        epss_note = f", EPSS={v.epss_score:.2%}" if getattr(v, "epss_score", None) is not None else ""
         findings.append(
             Finding(
                 rule_id=f"CVE-{v.cve_id}" if not v.cve_id.startswith("CVE-") else v.cve_id,
-                title=f"{v.cve_id}: {v.component} {v.installed_version} ({v.affected_range})",
-                severity=v.severity if v.severity in SEVERITY_ORDER else "high",
+                title=f"{v.cve_id}{kev_tag}: {v.component} {v.installed_version} ({v.affected_range})",
+                severity="critical" if getattr(v, "kev", False) and base_sev == "high" else base_sev,
                 category="vulnerability",
                 description=v.summary or f"Component {v.component} version {v.installed_version} falls in {v.affected_range}.",
                 recommendation=f"Upgrade {v.component} to {v.fixed_version} or later." if v.fixed_version else "Apply vendor security patch.",
                 confidence="observed" if v.confidence >= 0.8 else "inferred",
                 confidence_score=v.confidence,
+                risk_category="confirmed_vulnerability",
                 evidence=[
                     EvidenceItem(
                         "manifest",
                         f"{v.component}@{v.installed_version}",
-                        f"Matched {v.source} range {v.affected_range} (fixed: {v.fixed_version or 'N/A'})",
+                        f"Matched {v.source} range {v.affected_range} (fixed: {v.fixed_version or 'N/A'}{epss_note})",
                     )
                 ],
+            )
+        )
+
+    oci_cfg = report.format_details.get("oci_config")
+    if isinstance(oci_cfg, dict) and oci_cfg.get("runs_as_root"):
+        findings.append(
+            Finding(
+                rule_id="CONTAINER-OCI-ROOT-USER",
+                title="OCI image configured to execute as root user",
+                severity="medium",
+                category="hardening",
+                description=f"Container config user is '{oci_cfg.get('user', 'root')}', expanding blast radius if exploited.",
+                recommendation="Configure a non-root USER in the container build manifest.",
+                risk_category="potential_vulnerability",
+                evidence=[EvidenceItem("manifest", "oci_config.User", str(oci_cfg.get("user", "root")))],
+            )
+        )
+
+    suids = report.format_details.get("suid_sgid_entries") or []
+    if suids:
+        findings.append(
+            Finding(
+                rule_id="PERM-SUID-SGID",
+                title=f"Archive embeds setuid/setgid privileged file(s) ({len(suids)})",
+                severity="high",
+                category="privilege",
+                description="Setuid/setgid binaries inside distribution archives grant elevated privileges on execution.",
+                recommendation="Audit necessity of SUID/SGID mode bits and strip unnecessary privilege escalation flags.",
+                risk_category="potential_vulnerability",
+                evidence=[EvidenceItem("archive_member", entry, "Mode has 04000/02000 bit set") for entry in suids[:6]],
             )
         )
 
@@ -905,6 +967,24 @@ def evaluate_all_rules(
                     evidence=[EvidenceItem("archive_member", emb.target_name, f"{f.rule_id}: {f.title}") for f in high_emb[:6]],
                 )
             )
+
+    for f in all_findings:
+        if not f.risk_category:
+            if f.rule_id in {"SIG-INVALID", "SIG-REVOKED"} or f.rule_id.startswith("CVE-") or f.rule_id == "SECRET-EXPOSED":
+                f.risk_category = "confirmed_vulnerability"
+            elif (
+                f.rule_id.startswith(("HARDEN-", "ASAR-", "ELECTRON-", "APK-", "CONTAINER-", "PERM-"))
+                or f.rule_id in {"SIG-EXPIRED", "SIG-UNTRUSTED"}
+            ):
+                f.risk_category = "potential_vulnerability"
+            elif f.rule_id.startswith("ARCHIVE-"):
+                f.risk_category = "incomplete_analysis"
+                f.limitations = f.limitations or "Archive parser truncated or skipped member due to safety budget."
+            elif f.severity == "info" and f.rule_id not in {"CAP-NET-CLIENT"}:
+                f.risk_category = "informational"
+            else:
+                f.risk_category = "suspicious_indicator"
+                f.limitations = f.limitations or "Static indicator only; dual-use software legitimately uses similar APIs/strings (not proof of malware)."
 
     all_findings.sort(key=lambda f: (-SEVERITY_ORDER.get(f.severity, 0), f.rule_id))
     return all_findings

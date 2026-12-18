@@ -425,13 +425,15 @@ def analyze_pe(data: bytes, report: ArtifactReport) -> ArtifactReport:
         prod_name = version_info.get("ProductName") or version_info.get("OriginalFilename")
         prod_ver = version_info.get("ProductVersion") or version_info.get("FileVersion")
         if prod_name and prod_ver:
+            clean_ver = prod_ver.split()[0].strip(",")
             report.components.append(
                 ComponentEntry(
                     name=prod_name,
-                    version=prod_ver.split()[0].strip(","),
+                    version=clean_ver,
                     ecosystem="windows-pe",
                     source="PE:VS_VERSION_INFO",
                     confidence=0.85,
+                    purl=f"pkg:generic/{prod_name.lower().replace(' ', '-')}@{clean_ver}",
                 )
             )
 
@@ -439,6 +441,17 @@ def analyze_pe(data: bytes, report: ArtifactReport) -> ArtifactReport:
         compile_dt = datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
     except (OverflowError, OSError, ValueError):
         compile_dt = str(timestamp)
+
+    compiler_hints: list[str] = []
+    dos_stub = data[64:lfanew] if lfanew > 64 else b""
+    if b"Rich" in dos_stub:
+        compiler_hints.append("MSVC Rich Header")
+    if clr_info.get("is_dotnet"):
+        compiler_hints.append(".NET CLR")
+    if b"Go build" in data[: min(len(data), 1024 * 1024)]:
+        compiler_hints.append("Go toolchain")
+    if b"rustc" in data[: min(len(data), 1024 * 1024)]:
+        compiler_hints.append("Rust (rustc)")
 
     report.format_details = {
         "pe_format": "PE32+" if is_pe64 else "PE32",
@@ -449,6 +462,7 @@ def analyze_pe(data: bytes, report: ArtifactReport) -> ArtifactReport:
         "compile_timestamp": compile_dt,
         "export_dll_name": export_dll,
         "authenticode": cert_info,
+        **({"compiler_hints": compiler_hints} if compiler_hints else {}),
         **({"version_info": version_info} if version_info else {}),
         **debug_info,
         **clr_info,

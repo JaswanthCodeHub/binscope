@@ -7,6 +7,7 @@ import io
 import json
 import math
 import struct
+import tarfile
 import zipfile
 import zlib
 from pathlib import Path
@@ -30,16 +31,28 @@ EXTENSION_EXPECTED_TYPES: dict[str, set[str]] = {
     ".pyd": {"pe"},
     ".sys": {"pe"},
     ".ocx": {"pe"},
+    ".obj": {"coff"},
     ".elf": {"elf"},
     ".so": {"elf"},
     ".dylib": {"macho"},
     ".asar": {"asar"},
     ".apk": {"apk"},
+    ".aab": {"aab"},
+    ".dex": {"dex"},
     ".jar": {"jar"},
     ".war": {"jar"},
     ".wasm": {"wasm"},
     ".whl": {"whl", "zip"},
-    ".zip": {"zip", "whl", "jar", "apk"},
+    ".zip": {"zip", "whl", "jar", "apk", "aab", "oci"},
+    ".tar": {"tar", "oci"},
+    ".tgz": {"tar", "oci"},
+    ".gz": {"tar", "oci"},
+    ".bz2": {"tar", "oci"},
+    ".xz": {"tar", "oci"},
+    ".deb": {"deb"},
+    ".rpm": {"rpm"},
+    ".7z": {"7z"},
+    ".msi": {"msi"},
     ".pdf": set(),
     ".txt": set(),
     ".png": set(),
@@ -53,6 +66,21 @@ EXTENSION_EXPECTED_TYPES: dict[str, set[str]] = {
 def compute_hashes(data: bytes) -> tuple[str, str]:
     """Return (sha256, md5) hex digests for the byte buffer (MD5 flagged non-security lookup only)."""
     return hashlib.sha256(data).hexdigest(), hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def compute_all_hashes(data: bytes) -> dict[str, str]:
+    """Return sha256, sha512, non-security md5, and optional blake3 hex digests."""
+    out = {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha512": hashlib.sha512(data).hexdigest(),
+        "md5": hashlib.md5(data, usedforsecurity=False).hexdigest(),
+    }
+    try:
+        import blake3 as _b3  # type: ignore[import-not-found]
+        out["blake3"] = _b3.blake3(data).hexdigest()
+    except ImportError:
+        pass
+    return out
 
 
 def shannon_entropy(data: bytes) -> float:
@@ -148,6 +176,22 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
     if data[:8] == WASM_MAGIC:
         return "wasm"
 
+    if len(data) >= 32 and data[:4] == b"dex\n" and data[7:8] == b"\x00":
+        return "dex"
+
+    if data[:4] == b"\xed\xab\xee\xdb" and len(data) >= 96:
+        return "rpm"
+
+    if data[:6] == b"7z\xbc\xaf\x27\x1c" and len(data) >= 32:
+        return "7z"
+
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" and len(data) >= 512:
+        if suffix == ".msi" or b"Windows Installer" in data[:16384] or b"Root Entry" in data[:4096]:
+            return "msi"
+
+    if data[:8] == b"!<arch>\n" and b"debian-binary" in data[:128]:
+        return "deb"
+
     if is_valid_asar_header(data):
         return "asar"
 
@@ -155,12 +199,18 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
         try:
             with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
                 names = set(zf.namelist())
+                if "oci-layout" in names and "index.json" in names:
+                    return "oci"
+                if "BundleConfig.pb" in names or "base/manifest/AndroidManifest.xml" in names:
+                    return "aab"
                 if "AndroidManifest.xml" in names:
                     return "apk"
                 if any(n.endswith(".dist-info/METADATA") for n in names):
                     return "whl"
                 if "META-INF/MANIFEST.MF" in names or any(n.endswith(".class") for n in names):
                     return "jar"
+                if suffix == ".aab":
+                    return "aab"
                 if suffix == ".apk":
                     return "apk"
                 if suffix in {".jar", ".war"}:
@@ -170,6 +220,28 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
                 return "zip"
         except (zipfile.BadZipFile, NotImplementedError, zlib.error, struct.error, ValueError, OSError):
             pass
+
+    is_tar_magic = len(data) > 265 and data[257:262] == b"ustar"
+    is_comp_magic = data[:3] == b"\x1f\x8b\x08" or data[:3] == b"BZh" or data[:6] == b"\xfd7zXZ\x00"
+    if is_tar_magic or is_comp_magic:
+        try:
+            # Cap header scan bytes when peeking compressed archives for OCI layout
+            with tarfile.open(fileobj=io.BytesIO(data[: 8 * 1024 * 1024]), mode="r:*") as tf:
+                names_tar: set[str] = set()
+                for _i, member in enumerate(tf):
+                    names_tar.add(member.name.lstrip("./"))
+                    if _i >= 256:
+                        break
+                if "oci-layout" in names_tar and "index.json" in names_tar:
+                    return "oci"
+                return "tar"
+        except (tarfile.TarError, EOFError, ValueError, OSError, zlib.error):
+            pass
+
+    if suffix in {".obj", ".o"} and len(data) >= 20:
+        mach, nsec, _ts, _sym, _nsym, opt_sz, _ch = struct.unpack_from("<HHIIIHH", data, 0)
+        if mach in (0x014C, 0x8664, 0xAA64, 0x01C4) and 1 <= nsec <= 96 and opt_sz == 0:
+            return "coff"
 
     if suffix == ".asar" and is_valid_asar_header(data):
         return "asar"

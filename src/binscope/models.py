@@ -26,8 +26,11 @@ SIGNATURE_STATUSES = {
     "invalid",
     "unsigned",
     "untrusted",
+    "expired",
+    "revoked",
     "unsupported",
     "verification_unavailable",
+    "incomplete_verification",
 }
 
 
@@ -53,6 +56,8 @@ class Finding:
     confidence: str = "observed"
     confidence_score: float = 0.9
     evidence: list[EvidenceItem] = field(default_factory=list)
+    risk_category: str = ""  # confirmed_vulnerability | potential_vulnerability | suspicious_indicator | informational | incomplete_analysis
+    limitations: str = ""
 
 
 @dataclass
@@ -135,6 +140,8 @@ class ComponentEntry:
     ecosystem: str = "unknown"
     source: str = ""
     confidence: float = 0.8
+    purl: str = ""
+    cpe: str = ""
 
 
 @dataclass
@@ -150,6 +157,10 @@ class VulnerabilityMatch:
     confidence: float
     source: str = "offline_db"
     summary: str = ""
+    purl: str = ""
+    kev: bool = False
+    epss_score: float | None = None
+    aliases: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -178,6 +189,7 @@ class ArtifactReport:
     overall_entropy: float
     artifact_type: str
     architecture: str = "unknown"
+    sha512: str = ""
     format_details: dict[str, Any] = field(default_factory=dict)
     hardening: HardeningSummary = field(default_factory=HardeningSummary)
     signature: SignatureVerification = field(default_factory=SignatureVerification)
