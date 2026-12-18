@@ -1,17 +1,17 @@
 # BinScope Development Progress
 
 ## Current Phase
-**Phase 2 — Performance Engine (`v0.4.0`)** — Implemented, tested (`24/24` passing), and benchmarked in `docs/BENCHMARKS.md`. Ready for PR #3 -> CI -> merge -> `v0.4.0`.
+**Phase 3 — Professional Security Dashboard (`v0.5.0`)** — Implemented & tested (`27/27` tests passing). Ready for PR #4 -> CI -> merge -> `v0.5.0`.
 
 ## Verified Checkpoints
 - **Phase 0 (`c888e5a`, PR #1):** Merged (`12/12` tests, 6/6 CI jobs).
 - **Phase 1 (`88c1fe7`, PR #2, `v0.3.0`):** Merged (`21/21` tests, 6/6 CI jobs).
-- **Phase 2 (`phase-2-performance`):** `24/24` tests passing (`0.623s`). Real benchmarks captured in `docs/BENCHMARKS.md`.
+- **Phase 2 (`1a26bed`, PR #3, `v0.4.0`):** Merged (`24/24` tests, 6/6 CI jobs, `docs/BENCHMARKS.md`).
+- **Phase 3 (`phase-3-dashboard`):** `27/27` tests passing (`storage.py`, 12-page dashboard UI, REST API, token auth, retention purge).
 
 ## Completed Tasks
-- [x] Phase 0: Baseline repository audit & planning docs.
-- [x] Phase 1: Security hardening, JAR/WASM, YARA, versioned CVEs, cryptographic `binscope verify`, fuzzing & tamper tests (`v0.3.0`).
-- [x] Phase 2: Streaming chunk hashing (`stream_file_hashes`), resource profiles (`low`, `balanced`, `fast`), content-addressed SHA-256 + extension cache (`cache.py`), bounded parallel directory scanning with duplicate deduplication, cancellation/timeout controller, structured JSON logger, `clear-cache` CLI command, and measured benchmarks (`docs/BENCHMARKS.md`).
+- [x] Phase 0–2 (`v0.2.0`–`v0.4.0`).
+- [x] Phase 3: SQLite report store (`storage.py`), localhost-default 12-page Cybersecurity Dashboard (`dashboard/ui.py`, `dashboard/server.py`) with dark/light themes, SVG charts, exports, YARA validator, release diff UI, retention controls, non-loopback bearer token auth, and `binscope dashboard` CLI.
 
 ## Pending Tasks
 - [ ] Merge Phase 2 PR #3 and release `v0.4.0`.

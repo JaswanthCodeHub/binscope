@@ -1,0 +1,159 @@
+"""Local SQLite persistence for BinScope scan history, retention, and dashboard settings."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from binscope.models import ArtifactReport
+from binscope.serialization import report_from_dict
+
+DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "binscope" / "reports.db"
+
+
+class ReportStore:
+    """Thread-safe local SQLite store for scan reports and retention settings."""
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS reports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    target_name TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    artifact_type TEXT NOT NULL,
+                    architecture TEXT NOT NULL,
+                    risk_score INTEGER NOT NULL,
+                    max_severity TEXT NOT NULL,
+                    signature_status TEXT NOT NULL,
+                    finding_count INTEGER NOT NULL,
+                    vuln_count INTEGER NOT NULL,
+                    report_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            defaults = {
+                "retention_days": "30",
+                "theme": "dark",
+                "default_profile": "balanced",
+            }
+            for k, v in defaults.items():
+                conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+
+    def save_report(self, report: ArtifactReport) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        payload = json.dumps(report.to_dict())
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO reports (
+                    created_at, target_name, sha256, artifact_type, architecture,
+                    risk_score, max_severity, signature_status, finding_count, vuln_count, report_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    report.target_name,
+                    report.sha256,
+                    report.artifact_type,
+                    report.architecture,
+                    report.risk_score,
+                    report.max_severity(),
+                    report.signature.status,
+                    len(report.findings),
+                    len(report.vulnerabilities),
+                    payload,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_reports(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, created_at, target_name, sha256, artifact_type, architecture,
+                       risk_score, max_severity, signature_status, finding_count, vuln_count
+                FROM reports
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_report(self, report_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, created_at, report_json FROM reports WHERE id = ?",
+                (report_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            data = json.loads(row["report_json"])
+            return {"id": row["id"], "created_at": row["created_at"], "report": data}
+
+    def get_typed_report(self, report_id: int) -> ArtifactReport | None:
+        rec = self.get_report(report_id)
+        if rec is None:
+            return None
+        return report_from_dict(rec["report"])
+
+    def delete_report(self, report_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
+            return cur.rowcount > 0
+
+    def purge_expired(self, retention_days: int | None = None) -> int:
+        settings = self.get_settings()
+        days = retention_days if retention_days is not None else int(settings.get("retention_days", "30"))
+        if days <= 0:
+            return 0
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM reports WHERE created_at < ?", (cutoff,))
+            return int(cur.rowcount or 0)
+
+    def get_settings(self) -> dict[str, str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            return {r["key"]: r["value"] for r in rows}
+
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, str]:
+        allowed = {"retention_days", "theme", "default_profile"}
+        with self._connect() as conn:
+            for k, v in updates.items():
+                if k in allowed:
+                    conn.execute(
+                        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (k, str(v)),
+                    )
+        return self.get_settings()

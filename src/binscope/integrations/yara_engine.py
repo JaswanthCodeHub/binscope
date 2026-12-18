@@ -18,11 +18,11 @@ except ImportError:
 MAX_YARA_SCAN_BYTES = 16 * 1024 * 1024
 
 RULE_BLOCK_RE = re.compile(
-    r"rule\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z0-9_ \t]+))?\s*\{(.*?)\n\}",
+    r"rule\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z0-9_ \t]+))?\s*\{(.*?)\}",
     re.DOTALL,
 )
 META_KV_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]*)"|(\d+)|(true|false))', re.IGNORECASE)
-STR_TEXT_RE = re.compile(r'(\$[A-Za-z0-9_]*)\s*=\s*"((?:\\.|[^"\\])*)"([^\n]*)')
+STR_TEXT_RE = re.compile(r'(\$[A-Za-z0-9_]*)\s*=\s*"((?:\\.|[^"\\])*)"([^\n$]*)')
 STR_HEX_RE = re.compile(r'(\$[A-Za-z0-9_]*)\s*=\s*\{([0-9A-Fa-f?\s]+)\}')
 STR_REGEX_RE = re.compile(r'(\$[A-Za-z0-9_]*)\s*=\s*/((?:\\.|[^/\\])*)/([a-z]*)')
 
@@ -42,13 +42,13 @@ def yara_backend_name() -> str:
 
 
 def _extract_section(body: str, name: str, next_names: tuple[str, ...]) -> str:
-    m = re.search(rf"(?:^|\n)\s*{name}\s*:", body)
+    m = re.search(rf"(?:^|\s){name}\s*:", body)
     if not m:
         return ""
     start = m.end()
     end = len(body)
     for nxt in next_names:
-        nm = re.search(rf"(?:^|\n)\s*{nxt}\s*:", body[start:])
+        nm = re.search(rf"(?:^|\s){nxt}\s*:", body[start:])
         if nm:
             end = min(end, start + nm.start())
     return body[start:end]
@@ -83,11 +83,33 @@ def _compile_text_patterns(literal: str, modifiers: str) -> list[re.Pattern[byte
 
 def parse_yara_source(source: str, namespace: str = "default") -> list[ParsedYaraRule]:
     """Parse and validate offline YARA rules into executable pattern matchers."""
+    # Note: rule blocks with hex strings inside `{ ... }` use inner braces; match up to closing `\n}` or trailing `}`.
     rules: list[ParsedYaraRule] = []
-    for match in RULE_BLOCK_RE.finditer(source):
-        rule_name = match.group(1)
-        tags = match.group(2).split() if match.group(2) else []
-        body = match.group(3)
+    pos = 0
+    header_re = re.compile(r"rule\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z0-9_ \t]+))?\s*\{", re.DOTALL)
+    while True:
+        hm_hdr = header_re.search(source, pos)
+        if not hm_hdr:
+            break
+        rule_name = hm_hdr.group(1)
+        tags = hm_hdr.group(2).split() if hm_hdr.group(2) else []
+        depth = 1
+        idx = hm_hdr.end()
+        in_str = False
+        while idx < len(source) and depth > 0:
+            ch = source[idx]
+            if ch == '"' and (idx == 0 or source[idx - 1] != "\\"):
+                in_str = not in_str
+            elif not in_str:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+            idx += 1
+        if depth != 0:
+            raise ValueError(f"Unclosed braces in YARA rule '{rule_name}'")
+        body = source[hm_hdr.end() : idx - 1]
+        pos = idx
 
         meta_sec = _extract_section(body, "meta", ("strings", "condition"))
         str_sec = _extract_section(body, "strings", ("condition",))
