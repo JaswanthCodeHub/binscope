@@ -8,6 +8,7 @@ import threading
 import trace
 import unittest
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT / "src" / "binscope"
@@ -44,6 +45,21 @@ def _executable_lines(py_file: Path) -> set[int]:
     return lines
 
 
+class _SrcOnlyTracer(trace.Trace):
+    """Trace only BinScope source files by canonical path (avoids stdlib _modname collisions like http/server.py)."""
+
+    def __init__(self, src_dir: Path) -> None:
+        super().__init__(count=1, trace=0)
+        self._src_prefix = str(src_dir.resolve()).lower()
+
+    def globaltrace_lt(self, frame: Any, why: str, arg: Any) -> Any:
+        if why == "call":
+            filename = frame.f_globals.get("__file__")
+            if filename and filename.lower().startswith(self._src_prefix):
+                return self.localtrace
+        return None
+
+
 def _run_suite(suite: unittest.TestSuite) -> unittest.TestResult:
     runner = unittest.TextTestRunner(verbosity=1)
     return runner.run(suite)
@@ -53,13 +69,13 @@ def main() -> int:
     sys.path.insert(0, str(ROOT / "src"))
     sys.path.insert(0, str(ROOT))
 
-    tracer = trace.Trace(count=1, trace=0, ignoredirs=[sys.prefix, sys.exec_prefix])
-    loader = unittest.TestLoader()
-    suite = loader.discover(str(TESTS_DIR))
+    tracer = _SrcOnlyTracer(SRC_DIR)
 
     def _traced_run() -> unittest.TestResult:
         threading.settrace(tracer.globaltrace)
         try:
+            loader = unittest.TestLoader()
+            suite = loader.discover(str(TESTS_DIR))
             return _run_suite(suite)
         finally:
             threading.settrace(None)

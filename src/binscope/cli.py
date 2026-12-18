@@ -26,6 +26,7 @@ from binscope.release import _combined_sarif, build_release_bundle
 from binscope.reporters.csv_report import render_dir_csv, render_scan_csv
 from binscope.reporters.html_report import render_diff_html, render_scan_html
 from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
+from binscope.reporters.pdf_report import render_diff_pdf, render_scan_pdf
 from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
 from binscope.reporters.sbom import render_cyclonedx_sbom
 from binscope.reporters.spdx import render_spdx_sbom
@@ -36,7 +37,16 @@ from binscope.verify import verify_artifact_signature
 from binscope.vuln.updater import get_vuln_db_status, rollback_vuln_db, update_vuln_db
 
 
-def _write_or_print(text: str, output_path: str | None) -> None:
+def _write_or_print(text: str | bytes, output_path: str | None) -> None:
+    if isinstance(text, bytes):
+        if not output_path:
+            sys.stdout.buffer.write(text)
+            sys.stdout.buffer.flush()
+            return
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(text)
+        return
     if output_path:
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -107,6 +117,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         rendered = render_spdx_sbom(report)
     elif fmt == "cyclonedx":
         rendered = render_cyclonedx_sbom(report)
+    elif fmt == "pdf":
+        rendered = render_scan_pdf(report)
     else:
         rendered = render_scan_terminal(report)
 
@@ -137,6 +149,8 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         rendered = render_diff_markdown(diff)
     elif fmt == "html":
         rendered = render_diff_html(diff)
+    elif fmt == "pdf":
+        rendered = render_diff_pdf(diff)
     else:
         rendered = render_diff_terminal(diff)
 
@@ -451,7 +465,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument(
         "-f",
         "--format",
-        choices=["terminal", "json", "sarif", "markdown", "html", "csv", "spdx", "cyclonedx"],
+        choices=["terminal", "json", "sarif", "markdown", "html", "pdf", "csv", "spdx", "cyclonedx"],
         default="terminal",
         help="Output report format",
     )
@@ -484,7 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
     diff_p.add_argument(
         "-f",
         "--format",
-        choices=["terminal", "json", "sarif", "markdown", "html"],
+        choices=["terminal", "json", "sarif", "markdown", "html", "pdf"],
         default="terminal",
         help="Output report format",
     )

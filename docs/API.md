@@ -26,7 +26,7 @@ When binding a non-loopback `--host`, pass `Authorization: Bearer <token>` on al
 | `/api/reports` | `GET` | Lists stored scan summaries ordered newest-first |
 | `/api/reports/<id>` | `GET` | Retrieves full stored JSON `ArtifactReport` |
 | `/api/reports/<id>` | `DELETE` | Deletes a stored report |
-| `/api/reports/<id>/export?format=json\|sarif\|markdown\|html\|cyclonedx\|spdx\|csv` | `GET` | Downloads stored report in the selected export format |
+| `/api/reports/<id>/export?format=json\|sarif\|markdown\|html\|pdf\|cyclonedx\|spdx\|csv` | `GET` | Downloads stored report in the selected export format |
 | `/api/scan` | `POST` | Scans `{"path": "..."}` or `{"filename": "...", "content_base64": "..."}` |
 | `/api/scan-dir` | `POST` | Scans `{"directory": "...", "profile": "balanced"}` |
 | `/api/diff` | `POST` | Compares `{"baseline_id": 1, "target_id": 2}` |

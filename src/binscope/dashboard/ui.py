@@ -868,7 +868,7 @@ function renderReportsExport() {
     const row = makeEl("div", undefined, "card");
     row.appendChild(makeEl("strong", `#${r.id} ${r.target_name} `));
     const links = makeEl("div", undefined, "row"); links.style.marginTop = "8px";
-    for (const fmt of ["json", "sarif", "html", "markdown", "cyclonedx", "spdx", "csv"]) {
+    for (const fmt of ["json", "sarif", "html", "pdf", "markdown", "cyclonedx", "spdx", "csv"]) {
       const a = makeEl("a", fmt.toUpperCase(), "btn-sec");
       a.href = `/api/reports/${r.id}/export?format=${fmt}`;
       a.style.textDecoration = "none";

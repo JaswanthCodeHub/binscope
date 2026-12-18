@@ -37,6 +37,7 @@ from binscope.plugins import PluginManager
 from binscope.reporters.csv_report import render_scan_csv
 from binscope.reporters.html_report import render_scan_html
 from binscope.reporters.markdown import render_scan_markdown
+from binscope.reporters.pdf_report import render_scan_pdf
 from binscope.reporters.sarif import render_scan_sarif
 from binscope.reporters.sbom import render_cyclonedx_sbom
 from binscope.reporters.spdx import render_spdx_sbom
@@ -158,7 +159,9 @@ def create_dashboard_server(
             self.wfile.write(body)
 
         def _send_text(self, text: str, content_type: str, filename: str = "") -> None:
-            body = text.encode("utf-8")
+            self._send_bytes(text.encode("utf-8"), content_type, filename)
+
+        def _send_bytes(self, body: bytes, content_type: str, filename: str = "") -> None:
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -373,6 +376,8 @@ def create_dashboard_server(
                         self._send_text(render_spdx_sbom(rep), "application/spdx+json", f"{safe_base}.spdx.json")
                     elif fmt == "csv":
                         self._send_text(render_scan_csv(rep), "text/csv; charset=utf-8", f"{safe_base}.csv")
+                    elif fmt == "pdf":
+                        self._send_bytes(render_scan_pdf(rep), "application/pdf", f"{safe_base}.pdf")
                     else:
                         self._send_text(json.dumps(rec["report"], indent=2), "application/json", f"{safe_base}.json")
                     return

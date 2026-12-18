@@ -2,6 +2,14 @@
 
 All notable changes to **BinScope** are documented in this file.
 
+## [1.5.0] - 2026-12-18
+
+### Added & Enhanced
+- **Optional Enterprise Workspaces, RBAC & Audit Logs (`src/binscope/enterprise/tenants.py`):** Added multi-workspace isolation, SHA-256 hashed API tokens (`bsk_*`) returned once on creation, role-based access control (`viewer`/`analyst`/`admin`), workspace bundle export, deletion, and immutable SQLite audit logs — strictly opt-in while preserving the zero-login local default.
+- **Opt-In Redacted Enterprise Integrations (`src/binscope/enterprise/integrations.py`):** Added Jira, Slack, Common Event Format (CEF) SIEM event builders, secret/path redaction, HTTPS + SSRF-guarded webhook delivery (`allow_external=True` opt-in).
+- **Pure-Python Valid PDF 1.4 Report Exporter (`src/binscope/reporters/pdf_report.py`):** Added `--format pdf` on `binscope scan` and `binscope diff`, HTTP `?format=pdf` export, and Page 14 `PDF` export button with zero external runtime dependencies.
+- **Comprehensive Branch & Security Test Expansion (`tests/test_phase10_enterprise_pdf.py`, `tests/test_phase11_coverage_expansion.py`):** Expanded parser edge-case, signature, archive-safety, Groq failover/credentials, enterprise RBAC, and CLI/REST coverage.
+
 ## [1.4.0] - 2026-12-18
 
 ### Added & Enhanced
