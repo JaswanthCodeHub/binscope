@@ -14,6 +14,7 @@ from binscope.dashboard.server import create_dashboard_server
 from binscope.diff import diff_reports
 from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
+from binscope.intelligence import evaluate_policy, explain_report, load_policy
 from binscope.models import SEVERITY_ORDER
 from binscope.release import _combined_sarif, build_release_bundle
 from binscope.reporters.html_report import render_diff_html, render_scan_html
@@ -61,7 +62,16 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         profile_name=args.profile,
         use_cache=not args.no_cache,
         cache_dir=args.cache_dir,
+        suppressions_path=args.suppressions,
     )
+
+    if args.explain:
+        report.format_details["explanation"] = explain_report(report)
+
+    policy_verdict = None
+    if args.policy:
+        policy_verdict = evaluate_policy(report, load_policy(args.policy))
+        report.format_details["policy_verdict"] = policy_verdict.to_dict()
 
     if args.rea_plan:
         plan = build_rea_followup_plan(report)
@@ -81,15 +91,21 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
     _write_or_print(rendered, args.output)
 
+    if policy_verdict is not None and not policy_verdict.passed:
+        return 2
     if _exceeds_threshold([f.severity for f in report.findings], args.fail_on):
         return 2
     return 0
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:
-    baseline = analyze_file(args.baseline, rules_path=args.rules)
-    target = analyze_file(args.target, rules_path=args.rules)
+    baseline = analyze_file(args.baseline, rules_path=args.rules, suppressions_path=args.suppressions)
+    target = analyze_file(args.target, rules_path=args.rules, suppressions_path=args.suppressions)
     diff = diff_reports(baseline, target)
+
+    policy_verdict = None
+    if args.policy:
+        policy_verdict = evaluate_policy(target, load_policy(args.policy), diff=diff)
 
     fmt = args.format
     if fmt == "json":
@@ -105,6 +121,8 @@ def _cmd_diff(args: argparse.Namespace) -> int:
 
     _write_or_print(rendered, args.output)
 
+    if policy_verdict is not None and not policy_verdict.passed:
+        return 2
     if args.fail_on_regression and diff.has_regressions():
         return 2
     if _exceeds_threshold([str(f.get("severity", "info")) for f in diff.added_findings], args.fail_on):
@@ -318,6 +336,9 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--profile", choices=["low", "balanced", "fast"], default="balanced", help="Resource budget profile")
     scan_p.add_argument("--no-cache", action="store_true", help="Disable content-addressed scan cache")
     scan_p.add_argument("--cache-dir", help="Custom cache directory")
+    scan_p.add_argument("--suppressions", help="Path to YAML/JSON suppressions file (requires reason and expires)")
+    scan_p.add_argument("--policy", help="Path to declarative .binscope-policy.yml gate file")
+    scan_p.add_argument("--explain", action="store_true", help="Attach deterministic offline security explanation")
     scan_p.add_argument("--rea-bundle", help="Path to exported REA JSON evidence bundle")
     scan_p.add_argument("--rea-plan", help="Write a Ghidra/JADX/REA follow-up checklist JSON")
     scan_p.add_argument(
@@ -339,6 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     diff_p.add_argument("-o", "--output", help="Write diff output to file instead of stdout")
     diff_p.add_argument("--rules", help="Path to custom YAML detection rules")
+    diff_p.add_argument("--suppressions", help="Path to suppressions YAML/JSON file")
+    diff_p.add_argument("--policy", help="Path to declarative release policy YAML")
     diff_p.add_argument(
         "--fail-on-regression",
         action="store_true",

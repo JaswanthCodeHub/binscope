@@ -18,6 +18,7 @@ from binscope.analyzers.wasm import analyze_wasm
 from binscope.cache import ScanCache
 from binscope.integrations.rea import load_rea_evidence_bundle
 from binscope.integrations.yara_engine import scan_with_yara
+from binscope.intelligence import apply_suppressions, consolidate_and_calibrate_findings, load_suppressions
 from binscope.models import ArtifactReport
 from binscope.perf import (
     ScanController,
@@ -162,7 +163,7 @@ def analyze_bytes(
             except Exception as exc:
                 report.warnings.append(f"Opt-in OSV query failed: {exc}")
 
-    report.findings = evaluate_all_rules(data, report, custom_rules=custom_rules)
+    report.findings = consolidate_and_calibrate_findings(evaluate_all_rules(data, report, custom_rules=custom_rules))
     report.risk_score = compute_risk_score(report.findings)
     return report
 
@@ -180,6 +181,7 @@ def analyze_file(
     use_cache: bool = False,
     cache_dir: str | Path | None = None,
     display_name: str | None = None,
+    suppressions_path: str | Path | None = None,
 ) -> ArtifactReport:
     """Stream-hash file, consult optional content-addressed cache, and run bounded analysis."""
     p = Path(path)
@@ -229,9 +231,15 @@ def analyze_file(
 
     if rea_bundle_path:
         report.rea_references = load_rea_evidence_bundle(rea_bundle_path, report)
+        report.findings = consolidate_and_calibrate_findings(report.findings)
         report.risk_score = compute_risk_score(report.findings)
     else:
         cache.put(report, rules_path=rules_path, yara_path=yara_path, cve_db_path=cve_db_path)
+
+    if suppressions_path:
+        supp_rules = load_suppressions(suppressions_path)
+        apply_suppressions(report, supp_rules)
+        report.risk_score = compute_risk_score(report.findings)
 
     return report
 
