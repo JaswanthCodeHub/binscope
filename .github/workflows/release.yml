@@ -22,7 +22,7 @@ jobs:
       - name: Install build and package
         run: |
           python -m pip install --upgrade pip build
-          pip install -e .
+          pip install -e ".[dev]"
 
       - name: Run full test suite
         run: python -m unittest discover -s tests -v
@@ -30,10 +30,12 @@ jobs:
       - name: Build wheel and source distribution
         run: python -m build
 
-      - name: Run BinScope release verification bundle on dist/
-        run: binscope release dist --output-dir release-bundle
+      - name: Run BinScope release verification bundle and SPDX SBOM on dist/
+        run: |
+          binscope release dist --output-dir release-bundle
+          binscope sbom dist --format spdx -o release-bundle/binscope.spdx.json
 
-      - name: Publish GitHub Release with build assets, checksums, audit report, and SBOM
+      - name: Publish GitHub Release with build assets, checksums, audit report, and SBOMs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -43,7 +45,7 @@ jobs:
           fi
           mkdir -p upload-assets
           cp dist/*.whl dist/*.tar.gz upload-assets/
-          cp release-bundle/SHA256SUMS.txt release-bundle/release-audit.md release-bundle/release-audit.sarif upload-assets/
+          cp release-bundle/SHA256SUMS.txt release-bundle/release-audit.md release-bundle/release-audit.sarif release-bundle/binscope.spdx.json upload-assets/
           cp release-bundle/sboms/*.cdx.json upload-assets/ || true
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" upload-assets/* --clobber

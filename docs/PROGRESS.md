@@ -1,7 +1,7 @@
 # BinScope Development Progress
 
 ## Current Phase
-**Phases 5 & 6 — Advanced Release Security Intelligence & Developer Ecosystem (`v0.7.0`)** — Implemented & tested (`32/32` tests passing). Ready for PR #6 -> CI -> merge -> `v0.7.0`.
+**Phases 7–10 — Enterprise Security, Comprehensive Testing, Documentation & Production Release (`v1.0.0`)** — Implemented & verified (`41/41` tests passing, 69.5% overall statement coverage, up to 91.8% on core diff/version/capability modules). Preparing PR #7 -> 3-OS CI -> `v1.0.0` release.
 
 ## Verified Checkpoints
 - **Phase 0 (`c888e5a`, PR #1):** Merged (`12/12` tests, 6/6 CI jobs).
@@ -9,33 +9,34 @@
 - **Phase 2 (`1a26bed`, PR #3, `v0.4.0`):** Merged (`24/24` tests, 6/6 CI jobs, `docs/BENCHMARKS.md`).
 - **Phase 3 (`db3915d`, PR #4, `v0.5.0`):** Merged (`27/27` tests, 6/6 CI jobs).
 - **Phase 4 (`379f2bb`, PR #5, `v0.6.0`):** Merged (`31/31` tests, 6/6 CI jobs).
-- **Phases 5–6 (`phase-5-6-ecosystem`):** `32/32` tests passing (`BinScopeClient` SDK, SPDX 2.3, CycloneDX 1.5, SARIF 2.1.0 schema checks, CSV, SBOM diff, GitLab CI, pre-commit, VS Code extension scaffold).
+- **Phases 5–6 (`cdc1599`, PR #6, `v0.7.0`):** Merged (`32/32` tests, 6/6 CI jobs).
+- **Phases 7–10 (`phase-7-10-production`):** `41/41` tests passing (`7.567s`), live dashboard screenshot captured (`docs/assets/dashboard-preview.png`), coverage measured (`scripts/coverage_report.py`), enterprise governance & 3-OS CI matrix added.
 
 ## Completed Tasks
-- [x] Phase 0–4 (`v0.2.0`–`v0.6.0`).
-- [x] Phases 5–6: Public `BinScopeClient` Python SDK (`sdk.py`), SPDX 2.3 (`spdx.py`), CSV (`csv_report.py`), `sbom_diff` inside `DiffReport`, reusable policies (`examples/policies/`), GitLab CI (`examples/gitlab-ci.yml`), `.pre-commit-hooks.yaml`, `docs/API.md`, VS Code extension (`integrations/vscode/`), and schema-validated export tests.
+- [x] Phases 0–6 (`v0.2.0`–`v0.7.0`).
+- [x] Phase 7: Hardened GitHub Actions (`permissions: contents: read`), added `.github/workflows/security.yml`, `CHANGELOG.md`, `SUPPORT.md`, `docs/THREAT_MODEL.md`, `docs/GUIDES.md`, and SPDX SBOM in `release.yml`.
+- [x] Phase 8: Expanded CI matrix to `ubuntu-latest`, `windows-latest`, `macos-latest` (`Python 3.10–3.12`), added `scripts/coverage_report.py` and `tests/test_phase7_8_hardening.py` + `tests/test_security_coverage.py`.
+- [x] Phase 9: Captured real live dashboard screenshot (`docs/assets/dashboard-preview.png`), updated `README.md` with architecture diagram, fair comparisons (Ghidra, capa, Trivy, Syft, VirusTotal), security limitations, benchmarks, and good-first-issues in `CONTRIBUTING.md`.
+- [x] Phase 10: Bumped package version to `1.0.0`.
 
 ## Pending Tasks
-- [ ] Merge Phases 5–6 PR #6 and release `v0.7.0`.
-- [ ] Phases 7–10 (`v1.0.0`): Enterprise docs (`CHANGELOG.md`, `SUPPORT.md`, `docs/THREAT_MODEL.md`), 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest`) + coverage measurement + permission hardening, complete README & persona guides, and verified `v1.0.0` release.
+- [ ] Merge PR #7 after 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest`) and `security.yml` pass.
+- [ ] Tag & publish verified GitHub Release `v1.0.0` (with `.whl`, `.tar.gz`, `SHA256SUMS.txt`, SARIF, CycloneDX & SPDX SBOMs).
 
-## Changed Files (Branch `phase-1-security-hardening`)
-- `pyproject.toml`, `README.md`, `docs/PROGRESS.md`, `docs/SECURITY_AUDIT.md`
-- `src/binscope/__init__.py`, `models.py`, `safety.py`, `utils.py`, `engine.py`, `diff.py`, `verify.py`, `cli.py`, `release.py`
-- `src/binscope/analyzers/` (`pe.py`, `elf.py`, `asar.py`, `apk.py`, `indicators.py`, `jar.py`, `wasm.py`)
-- `src/binscope/integrations/yara_engine.py`
-- `src/binscope/rules/capabilities.py`
-- `src/binscope/reporters/` (`terminal.py`, `sbom.py`, `html_report.py`)
-- `src/binscope/vuln/` (`__init__.py`, `version.py`, `matcher.py`, `data/offline_cves.json`)
-- `tests/fixtures.py`, `tests/test_phase1_security.py`
+## Changed Files (Branch `phase-7-10-production`)
+- `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.github/workflows/security.yml`
+- `CHANGELOG.md`, `SUPPORT.md`, `CONTRIBUTING.md`, `README.md`, `pyproject.toml`, `src/binscope/__init__.py`
+- `src/binscope/safety.py`
+- `docs/THREAT_MODEL.md`, `docs/GUIDES.md`, `docs/PROGRESS.md`, `docs/assets/dashboard-preview.png`
+- `scripts/coverage_report.py`, `tests/test_phase7_8_hardening.py`, `tests/test_security_coverage.py`
 
 ## Known Limitations
-- Offline Windows Authenticode OS root trust check (`WinVerifyTrust`) runs natively on Windows; on Linux/macOS hosts, Authenticode verifies the PE SHA-256/SHA-1 digest against PKCS#7 and reports `verification_unavailable` for OS root trust.
-- Offline Mach-O verification validates `CodeDirectory` code-slot page hashes everywhere and invokes `codesign --verify` on macOS; non-macOS hosts cannot verify Apple CA chains offline.
-- Offline CVE matching covers curated advisories unless `--online-osv` or a custom `--cve-db` is provided.
+- PyPI package publishing requires configuring PyPI credentials / Trusted Publishing on PyPI.org (outside local git/GitHub CLI scope).
+- Cross-OS signature trust verification (`WinVerifyTrust` / `codesign`) runs natively on the matching host OS; other OSes verify file digests and report `verification_unavailable` for OS root chains.
+- Overall repository statement coverage is `69.5%` (`2781/3999` statements); security-critical `diff.py` (`91.8%`) and `vuln/version.py` (`90.6%`) exceed 90%, while platform-specific/CLI interactive paths remain lower.
 
 ## Blockers
-- None.
+- PyPI publication requires account/token setup on PyPI.org (not executed automatically).
 
 ## Exact Next Action
-Commit Phase 1 (`v0.3.0`) on `phase-1-security-hardening`, open PR #2, verify CI passes, merge to `main`, push tag `v0.3.0`, then begin Phase 2 (`v0.4.0`).
+Commit Phases 7–10 (`v1.0.0`) on `phase-7-10-production`, push branch, open PR #7, inspect all CI & Security checks across Linux/Windows/macOS, merge to `main`, tag `v1.0.0`, and verify the published `v1.0.0` GitHub Release.
