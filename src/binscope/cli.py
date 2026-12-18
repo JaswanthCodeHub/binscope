@@ -13,6 +13,7 @@ from binscope.diff import diff_reports
 from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
 from binscope.models import SEVERITY_ORDER
+from binscope.release import build_release_bundle
 from binscope.reporters.html_report import render_diff_html, render_scan_html
 from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
 from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
@@ -151,6 +152,27 @@ def _cmd_sbom(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_release(args: argparse.Namespace) -> int:
+    summary = build_release_bundle(
+        args.directory,
+        args.output_dir,
+        baseline_dir=args.baseline_dir,
+        rules_path=args.rules,
+        max_files=args.max_files,
+    )
+    print(
+        f"BinScope release bundle generated in '{summary['output_dir']}': "
+        f"{summary['artifact_count']} binary/package(s) audited, "
+        f"{summary['checksum_count']} SHA-256 checksum(s), "
+        f"max severity={summary['max_severity'].upper()}."
+    )
+    if args.fail_on_regression and summary["has_regression"]:
+        return 2
+    if _exceeds_threshold(summary["all_severities"], args.fail_on):
+        return 2
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="binscope",
@@ -230,6 +252,32 @@ def build_parser() -> argparse.ArgumentParser:
     sbom_p.add_argument("-o", "--output", help="Write CycloneDX JSON to file instead of stdout")
     sbom_p.add_argument("--rules", help="Path to custom YAML detection rules")
     sbom_p.set_defaults(func=_cmd_sbom)
+
+    rel_p = sub.add_parser(
+        "release",
+        help="Generate complete release verification bundle (audit Markdown/HTML/SARIF, CycloneDX SBOMs, SHA256SUMS)",
+    )
+    rel_p.add_argument("directory", help="Release build directory containing artifacts")
+    rel_p.add_argument(
+        "-o",
+        "--output-dir",
+        default="binscope-release-bundle",
+        help="Output directory for checksums, SBOMs, and audit reports",
+    )
+    rel_p.add_argument("--baseline-dir", help="Optional previous release directory for regression diffing")
+    rel_p.add_argument("--rules", help="Path to custom YAML detection rules")
+    rel_p.add_argument("--max-files", type=int, default=200, help="Maximum artifacts to audit")
+    rel_p.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit with code 2 if baseline-dir diff detects hardening regressions or new high/critical findings",
+    )
+    rel_p.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low"],
+        help="Exit with code 2 if any artifact finding meets or exceeds severity threshold",
+    )
+    rel_p.set_defaults(func=_cmd_release)
 
     return parser
 

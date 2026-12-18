@@ -1,0 +1,49 @@
+# Copy this workflow into .github/workflows/release-audit.yml in your own repository
+# to automatically verify builds, generate CycloneDX SBOMs, and attach audit reports
+# to every GitHub Release you publish.
+
+name: Release Binary Audit (BinScope)
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  audit-release-builds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install BinScope
+        run: pip install git+https://github.com/JaswanthCodeHub/binscope.git@main
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-assets
+          gh release download "${{ github.event.release.tag_name }}" --dir release-assets
+
+      - name: Run BinScope release verification bundle
+        run: |
+          binscope release release-assets \
+            --output-dir release-bundle \
+            --fail-on critical
+
+      - name: Upload checksums, SBOMs, and audit report to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            release-bundle/SHA256SUMS.txt \
+            release-bundle/release-audit.md \
+            release-bundle/release-audit.html \
+            release-bundle/release-audit.sarif \
+            --clobber

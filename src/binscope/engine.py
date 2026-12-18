@@ -19,7 +19,7 @@ from binscope.utils import compute_hashes, detect_artifact_type, shannon_entropy
 
 SCHEMA_VERSION = "1.0.0"
 MAX_NESTED_DEPTH = 2
-SUPPORTED_EXTENSIONS = {".exe", ".dll", ".sys", ".so", ".elf", ".dylib", ".node", ".asar", ".apk", ".zip"}
+SUPPORTED_EXTENSIONS = {".exe", ".dll", ".pyd", ".sys", ".so", ".elf", ".dylib", ".node", ".asar", ".apk", ".zip", ".whl"}
 
 
 def scan_directory(

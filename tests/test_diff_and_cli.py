@@ -148,6 +148,42 @@ class DiffAndCliTests(unittest.TestCase):
             self.assertIn("KERNEL32.dll", comp_names)
             self.assertIn("WS2_32.dll", comp_names)
 
+    def test_release_bundle_cli_with_baseline_regression(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            v1_dir = tmp_dir / "v1"
+            v2_dir = tmp_dir / "v2"
+            out_dir = tmp_dir / "bundle"
+            v1_dir.mkdir()
+            v2_dir.mkdir()
+
+            (v1_dir / "client.exe").write_bytes(build_pe64_fixture(aslr=True, dep=True, cfg=True, signed=True))
+            (v1_dir / "libcore.so").write_bytes(build_elf64_fixture(pie=True, nx_stack=True, relro="full"))
+
+            (v2_dir / "client.exe").write_bytes(build_pe64_fixture(aslr=False, dep=True, cfg=False, signed=False))
+            (v2_dir / "libcore.so").write_bytes(build_elf64_fixture(pie=True, nx_stack=True, relro="full"))
+
+            rc = cli_main(
+                [
+                    "release",
+                    str(v2_dir),
+                    "--output-dir",
+                    str(out_dir),
+                    "--baseline-dir",
+                    str(v1_dir),
+                    "--fail-on-regression",
+                ]
+            )
+            self.assertEqual(rc, 2)
+            self.assertTrue((out_dir / "SHA256SUMS.txt").is_file())
+            self.assertTrue((out_dir / "release-audit.md").is_file())
+            self.assertTrue((out_dir / "release-audit.html").is_file())
+            self.assertTrue((out_dir / "release-audit.sarif").is_file())
+            self.assertTrue((out_dir / "release-diff.md").is_file())
+            self.assertTrue((out_dir / "sboms" / "client.exe.cdx.json").is_file())
+            self.assertIn("client.exe", (out_dir / "SHA256SUMS.txt").read_text(encoding="utf-8"))
+            self.assertIn("REGRESSION", (out_dir / "release-diff.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

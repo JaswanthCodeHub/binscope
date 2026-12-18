@@ -314,7 +314,7 @@ def analyze_apk_or_zip(
                         seen_ind.add(ind.key)
                         report.indicators.append(ind)
 
-            elif fname.endswith((".so", ".dll", ".exe", ".node", ".dylib")) and len(report.embedded_artifacts) < MAX_EMBEDDED_NATIVE_BINS:
+            elif fname.endswith((".so", ".dll", ".pyd", ".exe", ".node", ".dylib")) and len(report.embedded_artifacts) < MAX_EMBEDDED_NATIVE_BINS:
                 parts = fname.split("/")
                 if fname.startswith("lib/") and len(parts) >= 3:
                     native_abis.add(parts[1])
