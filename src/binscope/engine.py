@@ -1,9 +1,10 @@
-"""Core BinScope orchestration pipeline."""
+"""Core BinScope orchestration pipeline with streaming, caching, and parallel scanning."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from binscope import __version__
 from binscope.analyzers.apk import analyze_apk_or_zip
@@ -14,11 +15,19 @@ from binscope.analyzers.jar import analyze_jar
 from binscope.analyzers.macho import analyze_macho
 from binscope.analyzers.pe import analyze_pe
 from binscope.analyzers.wasm import analyze_wasm
+from binscope.cache import ScanCache
 from binscope.integrations.rea import load_rea_evidence_bundle
 from binscope.integrations.yara_engine import scan_with_yara
 from binscope.models import ArtifactReport
+from binscope.perf import (
+    ScanController,
+    get_logger,
+    get_resource_profile,
+    stream_file_hashes,
+)
 from binscope.rules.capabilities import compute_risk_score, evaluate_all_rules, load_custom_rules
 from binscope.safety import ArchiveBudget
+from binscope.serialization import report_from_dict
 from binscope.utils import (
     check_extension_mismatch,
     compute_hashes,
@@ -43,10 +52,11 @@ def analyze_bytes(
     yara_timeout: float = 10.0,
     cve_db_path: str | Path | None = None,
     online_osv: bool = False,
+    precomputed_hashes: tuple[str, str] | None = None,
 ) -> ArtifactReport:
     """Analyze an in-memory artifact buffer and return a populated ArtifactReport."""
     active_budget = budget or ArchiveBudget()
-    sha256, md5 = compute_hashes(data)
+    sha256, md5 = precomputed_hashes if precomputed_hashes else compute_hashes(data)
     atype = detect_artifact_type(target_name, data)
     mismatch = check_extension_mismatch(target_name, atype) if depth == 0 else None
 
@@ -118,7 +128,6 @@ def analyze_bytes(
         report.indicators = scan_indicators(data)
         report.warnings.append("Unrecognized binary format; ran generic string/IOC scan")
 
-    # Cryptographic signature verification (never confuses presence with validity)
     report.signature = verify_artifact_signature(
         data,
         atype,
@@ -129,14 +138,12 @@ def analyze_bytes(
     elif report.signature.status in {"unsigned", "invalid"}:
         report.hardening.signed = False
 
-    # Optional YARA scanning
     if yara_path and depth == 0:
         try:
             report.yara_matches = scan_with_yara(data, yara_path, timeout_seconds=yara_timeout)
         except Exception as exc:
             report.warnings.append(f"YARA scan failed: {exc}")
 
-    # Version-aware vulnerability matching (offline DB + optional opt-in OSV)
     all_components = list(report.components)
     for emb in report.embedded_artifacts:
         all_components.extend(emb.components)
@@ -168,28 +175,63 @@ def analyze_file(
     yara_timeout: float = 10.0,
     cve_db_path: str | Path | None = None,
     online_osv: bool = False,
+    *,
+    profile_name: str = "balanced",
+    use_cache: bool = False,
+    cache_dir: str | Path | None = None,
+    display_name: str | None = None,
 ) -> ArtifactReport:
-    """Load an artifact from disk safely, inspect it, and attach optional YARA/REA/CVE enrichment."""
+    """Stream-hash file, consult optional content-addressed cache, and run bounded analysis."""
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Artifact not found: {p}")
 
+    profile = get_resource_profile(profile_name)
+    sha256, md5, file_size = stream_file_hashes(p)
+    if file_size > profile.max_file_bytes:
+        raise ValueError(
+            f"File '{p.name}' ({file_size:,} bytes) exceeds profile '{profile.name}' limit ({profile.max_file_bytes:,} bytes)"
+        )
+
+    target_name = display_name or p.name
+    resolved = str(p.resolve())
+    cache = ScanCache(cache_dir=cache_dir, enabled=use_cache and not online_osv and not rea_bundle_path)
+
+    cached = cache.get(
+        sha256,
+        rules_path=rules_path,
+        yara_path=yara_path,
+        cve_db_path=cve_db_path,
+        target_name=target_name,
+        target_path=resolved,
+    )
+    if cached is not None:
+        return cached
+
     custom_rules = load_custom_rules(rules_path) if rules_path else None
-    data = load_binary_file(p)
+    data = load_binary_file(p, max_bytes=profile.max_file_bytes)
+    budget = ArchiveBudget(
+        max_total_file_bytes=profile.max_file_bytes,
+        max_cumulative_uncompressed=profile.max_cumulative_uncompressed,
+    )
     report = analyze_bytes(
         data,
-        target_name=p.name,
-        target_path=str(p.resolve()),
+        target_name=target_name,
+        target_path=resolved,
         custom_rules=custom_rules,
+        budget=budget,
         yara_path=yara_path,
         yara_timeout=yara_timeout,
         cve_db_path=cve_db_path,
         online_osv=online_osv,
+        precomputed_hashes=(sha256, md5),
     )
 
     if rea_bundle_path:
         report.rea_references = load_rea_evidence_bundle(rea_bundle_path, report)
         report.risk_score = compute_risk_score(report.findings)
+    else:
+        cache.put(report, rules_path=rules_path, yara_path=yara_path, cve_db_path=cve_db_path)
 
     return report
 
@@ -200,15 +242,25 @@ def scan_directory(
     max_files: int = 200,
     yara_path: str | Path | None = None,
     cve_db_path: str | Path | None = None,
+    *,
+    profile_name: str = "balanced",
+    use_cache: bool = True,
+    cache_dir: str | Path | None = None,
+    timeout_seconds: float | None = None,
+    controller: ScanController | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    json_logs: bool = False,
 ) -> list[ArtifactReport]:
-    """Recursively audit binary and package artifacts inside a directory."""
+    """Audit a directory using bounded parallel workers, content-addressed cache, and duplicate deduplication."""
     root = Path(dir_path)
     if not root.is_dir():
         raise NotADirectoryError(f"Directory not found: {root}")
 
-    custom_rules = load_custom_rules(rules_path) if rules_path else None
-    reports: list[ArtifactReport] = []
+    profile = get_resource_profile(profile_name)
+    ctrl = controller or ScanController(timeout_seconds=timeout_seconds)
+    logger = get_logger(json_logs=json_logs)
 
+    candidates: list[tuple[Path, str]] = []
     for candidate in sorted(root.rglob("*")):
         if not candidate.is_file() or candidate.is_symlink():
             continue
@@ -216,21 +268,110 @@ def scan_directory(
         if suffix not in SUPPORTED_EXTENSIONS and suffix != "":
             continue
         try:
-            data = load_binary_file(candidate)
-        except (OSError, ValueError):
+            if candidate.stat().st_size > profile.max_file_bytes:
+                continue
+        except OSError:
             continue
-        if suffix == "" and detect_artifact_type(candidate, data) == "unknown":
-            continue
+        if suffix == "":
+            # Peek magic bytes without reading whole file to skip extensionless text files
+            try:
+                with candidate.open("rb") as fh:
+                    head = fh.read(512)
+                if detect_artifact_type(candidate, head) == "unknown":
+                    continue
+            except OSError:
+                continue
         rel_name = str(candidate.relative_to(root)).replace("\\", "/")
-        rep = analyze_bytes(
-            data,
-            target_name=rel_name,
-            target_path=str(candidate.resolve()),
-            custom_rules=custom_rules,
+        candidates.append((candidate, rel_name))
+        if len(candidates) >= max_files:
+            break
+
+    total = len(candidates)
+    if total == 0:
+        return []
+
+    # Streaming SHA-256 deduplication across directory entries
+    hashed_entries: list[tuple[Path, str, str]] = []
+    unique_by_key: dict[tuple[str, str], tuple[Path, str]] = {}
+    for cand, rel_name in candidates:
+        if ctrl.is_cancelled:
+            break
+        try:
+            sha, _md5, _sz = stream_file_hashes(cand)
+        except OSError:
+            continue
+        dedup_key = (sha, cand.suffix.lower())
+        hashed_entries.append((cand, rel_name, sha))
+        if dedup_key not in unique_by_key:
+            unique_by_key[dedup_key] = (cand, rel_name)
+
+    results_by_key: dict[tuple[str, str], ArtifactReport] = {}
+
+    def _scan_unique(key: tuple[str, str], item: tuple[Path, str]) -> tuple[tuple[str, str], ArtifactReport | None]:
+        if ctrl.is_cancelled:
+            return key, None
+        cand_path, rel_name = item
+        rep = analyze_file(
+            cand_path,
+            rules_path=rules_path,
             yara_path=yara_path,
             cve_db_path=cve_db_path,
+            profile_name=profile.name,
+            use_cache=use_cache,
+            cache_dir=cache_dir,
+            display_name=rel_name,
         )
-        reports.append(rep)
-        if len(reports) >= max_files:
-            break
+        return key, rep
+
+    completed = 0
+    if profile.max_workers <= 1 or len(unique_by_key) <= 1:
+        for key, item in unique_by_key.items():
+            if ctrl.is_cancelled:
+                break
+            k, rep = _scan_unique(key, item)
+            if rep is not None:
+                results_by_key[k] = rep
+            completed += 1
+            if progress_cb:
+                progress_cb(completed, len(unique_by_key), item[1])
+    else:
+        with ThreadPoolExecutor(max_workers=profile.max_workers) as pool:
+            futures = {pool.submit(_scan_unique, k, v): (k, v) for k, v in unique_by_key.items()}
+            for fut in as_completed(futures):
+                if ctrl.is_cancelled:
+                    break
+                k, rep = fut.result()
+                if rep is not None:
+                    results_by_key[k] = rep
+                completed += 1
+                if progress_cb:
+                    progress_cb(completed, len(unique_by_key), futures[fut][1][1])
+
+    # Expand unique results back across any duplicate files in deterministic sorted order
+    reports: list[ArtifactReport] = []
+    for cand, rel_name, sha in hashed_entries:
+        dedup_key = (sha, cand.suffix.lower())
+        base_rep = results_by_key.get(dedup_key)
+        if base_rep is None:
+            continue
+        if base_rep.target_name == rel_name:
+            reports.append(base_rep)
+        else:
+            cloned = report_from_dict(base_rep.to_dict())
+            cloned.target_name = rel_name
+            cloned.target_path = str(cand.resolve())
+            reports.append(cloned)
+
+    logger.debug(
+        "scan_directory completed",
+        extra={
+            "fields": {
+                "directory": str(root),
+                "files_scanned": len(reports),
+                "unique_hashes": len(unique_by_key),
+                "elapsed_seconds": ctrl.elapsed_seconds(),
+                "profile": profile.name,
+            }
+        },
+    )
     return reports

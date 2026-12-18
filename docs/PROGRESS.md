@@ -1,24 +1,20 @@
 # BinScope Development Progress
 
 ## Current Phase
-**Phase 1 — Security Hardening and Accuracy (`v0.3.0`)** — Implemented & tested; ready for PR #2 -> CI -> merge -> `v0.3.0` release, then Phase 2 (`v0.4.0`).
+**Phase 2 — Performance Engine (`v0.4.0`)** — Implemented, tested (`24/24` passing), and benchmarked in `docs/BENCHMARKS.md`. Ready for PR #3 -> CI -> merge -> `v0.4.0`.
 
 ## Verified Checkpoints
-- **Phase 0 (`c888e5a`, PR #1):** Merged after 6/6 CI checks passed. Baseline `v0.2.0` (`12/12` tests).
-- **Phase 1 (`phase-1-security-hardening`):** `21/21` unit, integration, fuzz, archive-safety, YARA, CVE, and cryptographic signature verification tests passing (`0.436s`). Verified real Authenticode signatures on `git.exe` (`Johannes Schindelin`) and `python312.dll` (`Python Software Foundation`).
+- **Phase 0 (`c888e5a`, PR #1):** Merged (`12/12` tests, 6/6 CI jobs).
+- **Phase 1 (`88c1fe7`, PR #2, `v0.3.0`):** Merged (`21/21` tests, 6/6 CI jobs).
+- **Phase 2 (`phase-2-performance`):** `24/24` tests passing (`0.623s`). Real benchmarks captured in `docs/BENCHMARKS.md`.
 
 ## Completed Tasks
-- [x] Phase 0: Complete repository audit & baseline docs (`ARCHITECTURE.md`, `SECURITY_AUDIT.md`, `IMPLEMENTATION_PLAN.md`, `PROGRESS.md`).
-- [x] Phase 1: Parser safety budgets (`ArchiveBudget`), Zip-Slip path traversal detection, symlink rejection, compression-ratio bomb checks, ASAR JSON recursion depth limit, file size read cap.
-- [x] Phase 1: File extension vs magic mismatch detection (`FORMAT-EXTENSION-MISMATCH`).
-- [x] Phase 1: New Java JAR/WAR analyzer (`analyzers/jar.py`) + WebAssembly binary analyzer (`analyzers/wasm.py`) + PE `VS_VERSION_INFO` & Wheel `METADATA` component extraction.
-- [x] Phase 1: Cryptographic signature verification (`verify.py` + `binscope verify`) distinguishing `valid`, `invalid`, `unsigned`, `untrusted`, `unsupported`, and `verification_unavailable` across Authenticode, Mach-O CodeDirectory, APK, JAR, Sigstore bundles, and `SHA256SUMS.txt`.
-- [x] Phase 1: YARA integration (`integrations/yara_engine.py`) with optional `yara-python` + built-in offline YARA parser fallback, rule validation, metadata, and timeouts.
-- [x] Phase 1: Version-aware CVE matching (`vuln/`) with offline curated database, freshness checks, and optional opt-in OSV lookup.
+- [x] Phase 0: Baseline repository audit & planning docs.
+- [x] Phase 1: Security hardening, JAR/WASM, YARA, versioned CVEs, cryptographic `binscope verify`, fuzzing & tamper tests (`v0.3.0`).
+- [x] Phase 2: Streaming chunk hashing (`stream_file_hashes`), resource profiles (`low`, `balanced`, `fast`), content-addressed SHA-256 + extension cache (`cache.py`), bounded parallel directory scanning with duplicate deduplication, cancellation/timeout controller, structured JSON logger, `clear-cache` CLI command, and measured benchmarks (`docs/BENCHMARKS.md`).
 
 ## Pending Tasks
-- [ ] Merge Phase 1 PR #2 and release `v0.3.0`.
-- [ ] Phase 2 (`v0.4.0`): Streaming hashing, bounded parallel workers, content-addressed cache, incremental scanning, resource profiles, measured benchmarks.
+- [ ] Merge Phase 2 PR #3 and release `v0.4.0`.
 - [ ] Phase 3 (`v0.5.0`): Local-first 12-page web dashboard + SQLite history store (`binscope dashboard`).
 - [ ] Phase 4 (`v0.6.0`): Explainable risk engine, suppressions with expiry, policy evaluation, optional AI adapter.
 - [ ] Phase 5–6 (`v0.7.0`): Advanced release policies, SPDX/CSV exports, Python SDK, GitLab CI, pre-commit, VS Code extension.

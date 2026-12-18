@@ -9,11 +9,12 @@ from pathlib import Path
 from typing import Sequence
 
 from binscope import __version__
+from binscope.cache import ScanCache
 from binscope.diff import diff_reports
 from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
 from binscope.models import SEVERITY_ORDER
-from binscope.release import build_release_bundle
+from binscope.release import _combined_sarif, build_release_bundle
 from binscope.reporters.html_report import render_diff_html, render_scan_html
 from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
 from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
@@ -56,6 +57,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         yara_timeout=args.yara_timeout,
         cve_db_path=args.cve_db,
         online_osv=args.online_osv,
+        profile_name=args.profile,
+        use_cache=not args.no_cache,
+        cache_dir=args.cache_dir,
     )
 
     if args.rea_plan:
@@ -117,9 +121,48 @@ def _cmd_rules(_args: argparse.Namespace) -> int:
 
 
 def _cmd_scan_dir(args: argparse.Namespace) -> int:
-    reports = scan_directory(args.directory, rules_path=args.rules, max_files=args.max_files)
+    def _progress(done: int, total: int, name: str) -> None:
+        if getattr(args, "progress", False):
+            print(f"[{done}/{total}] {name}", file=sys.stderr)
+
+    reports = scan_directory(
+        args.directory,
+        rules_path=args.rules,
+        max_files=args.max_files,
+        yara_path=getattr(args, "yara", None),
+        cve_db_path=getattr(args, "cve_db", None),
+        profile_name=getattr(args, "profile", "balanced"),
+        use_cache=not getattr(args, "no_cache", False),
+        cache_dir=getattr(args, "cache_dir", None),
+        timeout_seconds=getattr(args, "timeout", None),
+        progress_cb=_progress if getattr(args, "progress", False) else None,
+        json_logs=getattr(args, "log_json", False),
+    )
     if args.format == "json":
         rendered = json.dumps([r.to_dict() for r in reports], indent=2)
+    elif args.format == "sarif":
+        rendered = _combined_sarif(reports)
+    elif args.format == "html":
+        import html as _html
+
+        rows = "".join(
+            f"<tr><td><code>{_html.escape(r.target_name)}</code></td>"
+            f"<td>{_html.escape(r.artifact_type.upper())}</td>"
+            f"<td>{_html.escape(r.architecture)}</td>"
+            f"<td>{r.risk_score}/100</td>"
+            f"<td>{_html.escape(r.max_severity().upper())}</td>"
+            f"<td>{len(r.findings)}</td></tr>"
+            for r in reports
+        )
+        rendered = (
+            "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+            "<title>BinScope Directory Audit</title></head>"
+            "<body style='font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:24px'>"
+            f"<h1>BinScope Directory Audit ({len(reports)} artifact(s))</h1>"
+            "<table border='1' cellpadding='6' cellspacing='0' style='border-collapse:collapse;border-color:#334155'>"
+            "<thead><tr><th>Artifact</th><th>Type</th><th>Arch</th><th>Risk</th><th>Max</th><th>Findings</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table></body></html>"
+        )
     elif args.format == "markdown":
         lines = [
             f"# BinScope Release Directory Audit (`{Path(args.directory).name}`)",
@@ -247,6 +290,9 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--yara-timeout", type=float, default=10.0, help="YARA scan timeout in seconds")
     scan_p.add_argument("--cve-db", help="Path to custom offline CVE JSON database")
     scan_p.add_argument("--online-osv", action="store_true", help="Opt in to querying OSV.dev for extracted components")
+    scan_p.add_argument("--profile", choices=["low", "balanced", "fast"], default="balanced", help="Resource budget profile")
+    scan_p.add_argument("--no-cache", action="store_true", help="Disable content-addressed scan cache")
+    scan_p.add_argument("--cache-dir", help="Custom cache directory")
     scan_p.add_argument("--rea-bundle", help="Path to exported REA JSON evidence bundle")
     scan_p.add_argument("--rea-plan", help="Write a Ghidra/JADX/REA follow-up checklist JSON")
     scan_p.add_argument(
@@ -288,13 +334,19 @@ def build_parser() -> argparse.ArgumentParser:
     dir_p.add_argument(
         "-f",
         "--format",
-        choices=["terminal", "json", "markdown"],
+        choices=["terminal", "json", "markdown", "sarif", "html"],
         default="terminal",
         help="Output report format",
     )
     dir_p.add_argument("-o", "--output", help="Write report output to file instead of stdout")
     dir_p.add_argument("--rules", help="Path to custom YAML detection rules")
     dir_p.add_argument("--max-files", type=int, default=200, help="Maximum artifacts to audit")
+    dir_p.add_argument("--profile", choices=["low", "balanced", "fast"], default="balanced", help="Resource budget profile")
+    dir_p.add_argument("--no-cache", action="store_true", help="Disable content-addressed scan cache")
+    dir_p.add_argument("--cache-dir", help="Custom cache directory")
+    dir_p.add_argument("--timeout", type=float, help="Overall directory scan timeout in seconds")
+    dir_p.add_argument("--progress", action="store_true", help="Print scan progress to stderr")
+    dir_p.add_argument("--log-json", action="store_true", help="Emit structured JSON log events")
     dir_p.add_argument(
         "--fail-on",
         choices=["critical", "high", "medium", "low"],
@@ -342,6 +394,10 @@ def build_parser() -> argparse.ArgumentParser:
     ver_p.add_argument("-o", "--output", help="Write output to file instead of stdout")
     ver_p.add_argument("--require-valid", action="store_true", help="Exit 2 unless signature status is strictly 'valid'")
     ver_p.set_defaults(func=_cmd_verify)
+
+    cache_p = sub.add_parser("clear-cache", help="Clear cached scan results")
+    cache_p.add_argument("--cache-dir", help="Custom cache directory")
+    cache_p.set_defaults(func=lambda a: (print(f"Cleared {ScanCache(cache_dir=a.cache_dir).clear()} cached report(s).") or 0))
 
     return parser
 
