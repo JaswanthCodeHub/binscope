@@ -1,57 +1,68 @@
-# BinScope Architecture
+# BinScope Architecture (`v1.0.0` Baseline -> `v2.0.0` Target)
 
 ## Overview
 
-BinScope is an offline-first, cross-platform binary security analysis, software supply-chain auditing, and release-comparison platform implemented in Python (`>=3.10`).
+BinScope is an offline-first, cross-platform binary security analysis, software supply-chain auditing, release regression comparison, and Groq-powered AI security intelligence platform implemented in Python (`>=3.10`).
 
-## Current Baseline Architecture (`v0.2.0`)
+---
+
+## Current `v1.0.0` Architecture
 
 ```text
-+-------------------------------------------------------------------+
-|                           CLI Layer                               |
-|  binscope.cli: scan | scan-dir | diff | sbom | release | rules    |
-+---------------------------------+---------------------------------+
-                                  |
-                                  v
-+-------------------------------------------------------------------+
-|                    Orchestration & Diff Layer                     |
-|  binscope.engine  (analyze_file, analyze_bytes, scan_directory)   |
-|  binscope.diff    (diff_reports: hardening, imports, IOCs, files) |
-|  binscope.release (build_release_bundle: checksums, SBOMs, SARIF) |
-+---------+-----------------------------------+---------------------+
-          |                                   |
-          v                                   v
-+------------------------------+   +--------------------------------+
-|     Format Analyzers         |   |    Rules & Integrations        |
-|  analyzers/pe.py   (PE/PE+)  |   |  rules/capabilities.py         |
-|  analyzers/elf.py  (ELF32/64)|   |  integrations/rea.py           |
-|  analyzers/macho.py (Thin/Fat|   |                                |
-|  analyzers/asar.py (Electron)|   +----------------+---------------+
-|  analyzers/apk.py  (APK/AXML)|                    |
-|  analyzers/indicators.py     |                    |
-+--------------+---------------+                    |
-               |                                    |
-               +-----------------+------------------+
-                                 |
-                                 v
-+-------------------------------------------------------------------+
-|                        Reporter Layer                             |
-|  terminal.py | markdown.py | sarif.py | html_report.py | sbom.py  |
-+-------------------------------------------------------------------+
++------------------------------------------------------------------------+
+|                        Interfaces (CLI / Python SDK)                   |
+|  binscope.cli (scan, scan-dir, diff, sbom, release, verify, dashboard) |
+|  binscope.sdk (BinScopeClient)                                         |
++------------------------------------+-----------------------------------+
+                                     |
+                                     v
++------------------------------------------------------------------------+
+|                Ingestion Safety & Orchestration Layer                  |
+|  safety.py  (ArchiveBudget, Zip-Slip, symlink, compression-ratio caps) |
+|  perf.py    (64 KiB streaming hash, low/balanced/fast profiles, ctrl)  |
+|  cache.py   (content-addressed SQLite/JSON cache)                      |
+|  engine.py  (analyze_bytes, analyze_file, scan_directory)              |
++------------------+----------------------------------+------------------+
+                   |                                  |
+                   v                                  v
++----------------------------------+  +----------------------------------+
+|        Format Analyzers          |  | Verification, YARA, Vulns & Gate |
+|  pe.py    (PE32/PE+, VS_VERSION) |  |  verify.py (Authenticode/codesign|
+|  elf.py   (ELF32/64, RELRO/NX)   |  |            APK/JAR/Sigstore/SHA) |
+|  macho.py (Thin + Universal Fat) |  |  integrations/yara_engine.py     |
+|  apk.py   (APK/AXML/DEX/WHL/ZIP) |  |  vuln/{version,matcher}.py + DB  |
+|  asar.py  (Electron ASAR + JS)   |  |  rules/capabilities.py           |
+|  jar.py   (JAR/WAR/Maven POM)    |  |  intelligence.py (policy/explain)|
+|  wasm.py  (LEB128 WASM/WASI)     |  |  diff.py & release.py            |
++------------------+---------------+  +------------------+---------------+
+                   |                                     |
+                   +------------------+------------------+
+                                      |
+                                      v
++------------------------------------------------------------------------+
+|                   Storage, Dashboard & Reporter Layer                  |
+|  storage.py (SQLite store) | dashboard/{server,ui}.py (12-page SPA)    |
+|  reporters/: terminal, markdown, html, sarif, csv, cyclonedx, spdx     |
++------------------------------------------------------------------------+
 ```
 
-## Target v1.0.0 Layered Architecture
+---
 
-1. **Ingestion & Resource Safety Guard (`v0.3.0` + `v0.4.0`):**
-   - Streaming chunk hasher, magic-vs-extension mismatch detector, cumulative archive decompression budgets, Zip-Slip / symlink / recursion guards, bounded memory limits.
-2. **Format Parsers (`v0.3.0`):**
-   - PE/DLL (plus `VS_VERSION_INFO` extraction), ELF, Mach-O (Thin + Universal Fat), APK/AXML, Electron ASAR, ZIP, Python Wheels (`.whl`), Java Archives (`.jar`), and WebAssembly (`.wasm`).
-3. **Verification & Intelligence Engines (`v0.3.0`–`v0.6.0`):**
-   - **Signature Verifier:** Distinguishes `valid`, `invalid`, `unsigned`, `untrusted`, `unsupported`, and `verification_unavailable` across Authenticode, Apple Code Signatures, APK signatures, Sigstore bundles, and `SHA256SUMS.txt`.
-   - **YARA Engine:** Optional `yara-python` adapter + built-in offline YAML/YARA fallback with validation, metadata, confidence, and timeouts.
-   - **Vulnerability Intelligence:** Version-aware CVE matcher backed by offline bundled + updatable DB with freshness timestamps and optional opt-in OSV/NVD sync.
-   - **Explainable Policy & Triage Engine:** Suppression files (with reason & expiry), finding deduplication, confidence scoring, release policies (`.binscope-policy.yml`), and deterministic offline explanations (+ optional pluggable AI adapter treating all binary strings as untrusted data).
-4. **Performance Engine (`v0.4.0`):**
-   - Content-addressed SQLite/JSON cache, bounded worker pools, incremental directory diffs, cancellation/timeouts, and low/balanced/fast resource profiles.
-5. **Local-First Dashboard & Developer Ecosystem (`v0.5.0`–`v0.7.0`):**
-   - Localhost-bound web dashboard with 12 views, REST API, Python SDK, SPDX & CSV exports, GitLab CI, pre-commit hook, and VS Code extension package.
+## V2 Target Architecture Extensions (`v1.1.0` – `v2.0.0`)
+
+1. **Worker & Parser Hardening (`v1.1.0`):**
+   - Optional `ProcessPoolExecutor` worker isolation for untrusted binary parsing.
+   - Pure recursive-descent YARA boolean evaluator (zero `eval()`), XXE-hardened XML parser, CSRF/Host/Path-Root hardened Dashboard API.
+2. **Expanded Format & Vulnerability Intelligence (`v1.2.0`):**
+   - Modular extractors for `.tar`/`.tgz`/`.tar.bz2`, `.aab`, standalone `.dex`, `.deb`, and OCI image layouts, tracked in `docs/FORMAT_MATRIX.md`.
+   - `binscope.vuln.updater` (`binscope update-db`) for opt-in atomic incremental downloads from OSV/GHSA/CISA KEV/EPSS with rollback, SHA-256 checksums, and PURL matching.
+3. **Groq-Only AI Assistant & Desktop App (`v1.3.0`):**
+   - `src/binscope/ai/`:
+     - `groq_client.py`: Official Groq API integration (`api.groq.com/openai/v1`).
+     - `model_registry.py`: Dynamic `/models` discovery + strict Groq-only eligibility filter rejecting OpenAI (`gpt-*`, `gpt-oss*`), xAI (`grok*`), Gemini, Claude, OpenRouter, Ollama, and llama.cpp.
+     - `router.py`: Task-based routing (fast, advanced reasoning, long-context, vision) with automatic multi-model failover to deterministic `offline_engine.py`.
+     - `credentials.py`: OS keyring integration (Windows Credential Manager / macOS Keychain / Linux Secret Service) + `GROQ_API_KEY` env fallback.
+     - `retrieval.py`: Local SQLite FTS5 grounded context retrieval & strict binary-data PII/secret redaction.
+   - 20-page Light-First Cybersecurity UI + Native Desktop Launcher & cross-platform installers.
+4. **Plugins, MCP Server & Enterprise (`v1.4.0`–`v2.0.0`):**
+   - Sandboxed plugin loader (`binscope.plugins`), read-only MCP server (`binscope mcp`), optional RBAC/workspace multi-tenancy, PDF/SARIF/SBOM schema gates, and static documentation website.
