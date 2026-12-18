@@ -194,20 +194,9 @@ def build_pe64_fixture(
     struct.pack_into("<H", buf, opt_off + 70, dll_chars)
     struct.pack_into("<I", buf, opt_off + 108, 16)
 
-    cert_blob = b""
-    sec_off = 0
-    sec_size = 0
-    if signed:
-        cert_payload = b"FAKE-PKCS7-TEST-CERT http://crl.testca.example/ca.crl " * 2
-        win_len = 8 + len(cert_payload)
-        cert_blob = struct.pack("<IHH", win_len, 0x0200, 0x0002) + cert_payload
-        sec_off = total_body_size
-        sec_size = win_len
-
     dd_off = opt_off + 112
     struct.pack_into("<II", buf, dd_off + 0 * 8, export_rva, export_size)
     struct.pack_into("<II", buf, dd_off + 1 * 8, import_rva, import_dir_size)
-    struct.pack_into("<II", buf, dd_off + 4 * 8, sec_off, sec_size)
     struct.pack_into("<II", buf, dd_off + 6 * 8, debug_rva, debug_size)
 
     # Section Headers
@@ -219,6 +208,50 @@ def build_pe64_fixture(
     buf[rdata_raw : rdata_raw + rdata_size] = rdata
     if packed_bytes:
         buf[0x1800 : 0x1800 + len(packed_bytes)] = packed_bytes
+
+    cert_blob = b""
+    if signed:
+        import datetime as _dt
+        import hashlib as _hl
+        from cryptography import x509 as _x509
+        from cryptography.hazmat.primitives import hashes as _hashes, serialization as _ser
+        from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
+        from cryptography.hazmat.primitives.serialization import pkcs7 as _pkcs7
+        from cryptography.x509.oid import NameOID as _NameOID
+
+        # Compute PE Authenticode SHA-256 digest over buf (excluding CheckSum and SECURITY dir)
+        checksum_off = opt_off + 64
+        sec_entry_off = dd_off + 4 * 8
+        h = _hl.sha256()
+        h.update(buf[:checksum_off])
+        h.update(buf[checksum_off + 4 : sec_entry_off])
+        h.update(buf[sec_entry_off + 8 :])
+        pe_digest = h.digest()
+
+        key = _rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        now = _dt.datetime.now(_dt.timezone.utc)
+        subj = _x509.Name([_x509.NameAttribute(_NameOID.COMMON_NAME, "BinScope Test Publisher")])
+        cert = (
+            _x509.CertificateBuilder()
+            .subject_name(subj)
+            .issuer_name(subj)
+            .public_key(key.public_key())
+            .serial_number(_x509.random_serial_number())
+            .not_valid_before(now - _dt.timedelta(minutes=5))
+            .not_valid_after(now + _dt.timedelta(days=30))
+            .sign(key, _hashes.SHA256())
+        )
+        # Embed PE digest + CRL URL inside SignedData content (valid DER PKCS#7)
+        cms_payload = pe_digest + b" http://crl.testca.example/ca.crl"
+        pkcs7_der = (
+            _pkcs7.PKCS7SignatureBuilder()
+            .set_data(cms_payload)
+            .add_signer(cert, key, _hashes.SHA256())
+            .sign(_ser.Encoding.DER, [_pkcs7.PKCS7Options.Binary])
+        )
+        win_len = 8 + len(pkcs7_der)
+        cert_blob = struct.pack("<IHH", win_len, 0x0200, 0x0002) + pkcs7_der
+        struct.pack_into("<II", buf, sec_entry_off, total_body_size, win_len)
 
     return bytes(buf) + cert_blob
 
@@ -374,7 +407,9 @@ def build_elf64_fixture(
 
 
 def build_macho64_fixture() -> bytes:
-    """Construct a valid minimal 64-bit arm64 Mach-O executable."""
+    """Construct a valid minimal 64-bit arm64 Mach-O executable with CodeDirectory signature."""
+    import hashlib as _hl
+
     dylib_path = b"/usr/lib/libSystem.B.dylib\x00"
     dylib_cmd_size = (24 + len(dylib_path) + 7) & ~7
     dylib_cmd = bytearray(dylib_cmd_size)
@@ -387,10 +422,45 @@ def build_macho64_fixture() -> bytes:
     seg_cmd[8:14] = b"__TEXT"
     struct.pack_into("<QQQQIIII", seg_cmd, 24, 0x100000000, 0x1000, 0, 512, 5, 5, 0, 0)
 
-    sig_cmd = struct.pack("<IIII", 0x1D, 16, 400, 64)
+    sig_off = 256
+    ident = b"com.binscope.demo\x00"
+    hash_off = 44 + len(ident)
+    cd_len = hash_off + 32
+    sb_len = 12 + 8 + cd_len
+
+    sig_cmd = struct.pack("<IIII", 0x1D, 16, sig_off, sb_len)
     cmds = bytes(seg_cmd) + bytes(dylib_cmd) + sig_cmd
     hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 3, len(cmds), 0x01200000, 0)
-    return hdr + cmds + b"\x00" * 256
+
+    buf = bytearray(sig_off + sb_len)
+    buf[: len(hdr)] = hdr
+    buf[len(hdr) : len(hdr) + len(cmds)] = cmds
+
+    page_hash = _hl.sha256(buf[:256]).digest()
+    cd = bytearray(cd_len)
+    struct.pack_into(
+        ">IIIIIIIIIBBBB",
+        cd,
+        0,
+        0xFADE0C02,
+        cd_len,
+        0x20100,
+        0x0002,
+        hash_off,
+        44,
+        0,
+        1,
+        256,
+        32,
+        2,
+        0,
+        8,
+    )
+    cd[44 : 44 + len(ident)] = ident
+    cd[hash_off : hash_off + 32] = page_hash
+    superblob = struct.pack(">III", 0xFADE0CC0, sb_len, 1) + struct.pack(">II", 0, 20) + bytes(cd)
+    buf[sig_off : sig_off + sb_len] = superblob
+    return bytes(buf)
 
 
 def build_asar_fixture(files: dict[str, bytes], with_integrity: bool = False) -> bytes:

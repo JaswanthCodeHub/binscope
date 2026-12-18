@@ -46,7 +46,9 @@ Every user build eventually ships as a binary or archive (`.exe`, `.dll`, `.pyd`
 | **macOS Mach-O** (Thin & Universal Fat) | Architecture slices, `MH_PIE`, `MH_NO_HEAP_EXECUTION`, `LC_LOAD_DYLIB`, `LC_RPATH`, `LC_CODE_SIGNATURE`, FairPlay encryption flags |
 | **Electron ASAR** (`.asar`) | Chromium Pickle binary headers, `package.json` dependencies & entrypoints, Electron security anti-patterns (`nodeIntegration`, `contextIsolation: false`, `webSecurity: false`, `child_process`, `eval`), recursive inspection of embedded `.node`/`.dll`/`.so` addons |
 | **Android APK** (`.apk`) | Pure-Python Binary XML (`AXML`) `AndroidManifest.xml` parser (package, permissions, `debuggable`, `usesCleartextTraffic`, `allowBackup`, exported components), v1/v2+ signatures, `classes*.dex` API markers, recursive ELF `.so` auditing |
-| **Archives & Python Wheels** (`.zip`, `.whl`) | Package member inventory, text IOC scanning, and recursive native inspection of embedded `.pyd`/`.dll`/`.so`/`.exe`/`.node` extensions |
+| **Java JAR / WAR** (`.jar`, `.war`) | `MANIFEST.MF`, Maven `pom.properties` components, `.SF`/PKCS#7 signatures, Java gadget bytecode (`InitialContext`, `ObjectInputStream`, `Runtime`), embedded native libs |
+| **WebAssembly** (`.wasm`) | Pure-Python LEB128 section parser, `custom` sections, WASI/host imports, exports, memory page limits, data-segment IOCs |
+| **Archives & Python Wheels** (`.zip`, `.whl`) | Package member inventory, `.dist-info/METADATA` components, Zip-Slip/symlink/bomb protection, recursive native `.pyd`/`.dll`/`.so` inspection |
 
 ---
 
@@ -111,11 +113,20 @@ binscope diff release-v1.0.apk release-v1.1.apk --format markdown --fail-on-regr
 # 5. Export a binary-verified CycloneDX v1.5 SBOM
 binscope sbom path/to/app.exe --output bom.cdx.json
 
-# 6. Apply custom YAML rules & link REA (reverse-engineer-anything) evidence bundles
+# 6. Verify cryptographic signatures (Authenticode, Mach-O, APK, JAR, Sigstore, SHA256SUMS)
+binscope verify path/to/app.exe --require-valid
+binscope verify path/to/artifact.bin --sigstore artifact.sigstore.json
+binscope verify path/to/artifact.bin --checksums SHA256SUMS.txt
+
+# 7. Scan with local YARA rules & version-aware offline CVE intelligence (or opt-in OSV)
+binscope scan path/to/app.jar --yara rules/ --cve-db custom_cves.json
+binscope scan path/to/app.asar --online-osv
+
+# 8. Apply custom YAML rules & link REA (reverse-engineer-anything) evidence bundles
 binscope scan vendor.dll --rules examples/custom_rules.yml
 binscope scan target.exe --rea-bundle evidence.json --rea-plan next_steps.json
 
-# 7. List built-in capability rules
+# 9. List built-in capability rules
 binscope rules
 ```
 

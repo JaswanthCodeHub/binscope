@@ -1,4 +1,4 @@
-"""Low-level binary helpers: hashing, entropy, safe slicing, and magic detection."""
+"""Low-level binary helpers: hashing, entropy, safe slicing, magic & mismatch detection."""
 
 from __future__ import annotations
 
@@ -19,6 +19,33 @@ MACHO_MAGICS = {
 MACHO_FAT_MAGICS = {
     b"\xca\xfe\xba\xbe",
     b"\xbe\xba\xfe\xca",
+}
+
+WASM_MAGIC = b"\x00asm\x01\x00\x00\x00"
+
+EXTENSION_EXPECTED_TYPES: dict[str, set[str]] = {
+    ".exe": {"pe"},
+    ".dll": {"pe"},
+    ".pyd": {"pe"},
+    ".sys": {"pe"},
+    ".ocx": {"pe"},
+    ".elf": {"elf"},
+    ".so": {"elf"},
+    ".dylib": {"macho"},
+    ".asar": {"asar"},
+    ".apk": {"apk"},
+    ".jar": {"jar"},
+    ".war": {"jar"},
+    ".wasm": {"wasm"},
+    ".whl": {"whl", "zip"},
+    ".zip": {"zip", "whl", "jar", "apk"},
+    ".pdf": set(),
+    ".txt": set(),
+    ".png": set(),
+    ".jpg": set(),
+    ".jpeg": set(),
+    ".doc": set(),
+    ".docx": {"zip"},
 }
 
 
@@ -95,8 +122,6 @@ def _is_macho_fat(data: bytes) -> bool:
     """Distinguish Universal Mach-O (0xCAFEBABE) from Java .class files."""
     if len(data) < 8 or data[:4] not in MACHO_FAT_MAGICS:
         return False
-    # Java classfiles store minor/major version (often >= 45) at bytes 4..8,
-    # whereas Mach-O fat binaries store big-endian nfat_arch (typically 1..16).
     nfat = struct.unpack_from(">I", data, 4)[0]
     if not (1 <= nfat <= 20):
         return False
@@ -110,7 +135,7 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
 
     if len(data) >= 64 and data[:2] == b"MZ":
         lfanew = struct.unpack_from("<I", data, 60)[0]
-        if lfanew + 4 <= len(data) and data[lfanew : lfanew + 4] == b"PE\x00\x00":
+        if lfanew >= 64 and lfanew + 4 <= len(data) and data[lfanew : lfanew + 4] == b"PE\x00\x00":
             return "pe"
 
     if data[:4] == b"\x7fELF":
@@ -119,6 +144,9 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
     if data[:4] in MACHO_MAGICS or _is_macho_fat(data):
         return "macho"
 
+    if data[:8] == WASM_MAGIC:
+        return "wasm"
+
     if is_valid_asar_header(data):
         return "asar"
 
@@ -126,8 +154,18 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
         try:
             with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
                 names = set(zf.namelist())
-                if "AndroidManifest.xml" in names or suffix == ".apk":
+                if "AndroidManifest.xml" in names:
                     return "apk"
+                if any(n.endswith(".dist-info/METADATA") for n in names):
+                    return "whl"
+                if "META-INF/MANIFEST.MF" in names or any(n.endswith(".class") for n in names):
+                    return "jar"
+                if suffix == ".apk":
+                    return "apk"
+                if suffix in {".jar", ".war"}:
+                    return "jar"
+                if suffix == ".whl":
+                    return "whl"
                 return "zip"
         except zipfile.BadZipFile:
             pass
@@ -136,3 +174,21 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
         return "asar"
 
     return "unknown"
+
+
+def check_extension_mismatch(path: str | Path, detected_type: str) -> dict[str, str] | None:
+    """Detect spoofing where file extension contradicts actual detected binary magic."""
+    suffix = Path(path).suffix.lower()
+    if not suffix or detected_type == "unknown":
+        return None
+    if suffix not in EXTENSION_EXPECTED_TYPES:
+        return None
+    allowed = EXTENSION_EXPECTED_TYPES[suffix]
+    if detected_type not in allowed:
+        expected = ", ".join(sorted(allowed)) if allowed else "non-executable document/media"
+        return {
+            "extension": suffix,
+            "expected_type": expected,
+            "detected_type": detected_type,
+        }
+    return None

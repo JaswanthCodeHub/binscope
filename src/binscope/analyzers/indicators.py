@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from binscope.models import Indicator
+from binscope.safety import DEFAULT_MAX_FILE_BYTES
 from binscope.utils import redact_secret
 
 # Cap raw string scans on very large binaries to keep triage deterministic and fast.
@@ -182,6 +183,10 @@ def scan_text_indicators(
     return indicators
 
 
-def load_binary_file(path: str | Path) -> bytes:
-    """Read target artifact bytes safely."""
-    return Path(path).read_bytes()
+def load_binary_file(path: str | Path, max_bytes: int = DEFAULT_MAX_FILE_BYTES) -> bytes:
+    """Read target artifact bytes safely with a hard upper size limit."""
+    p = Path(path)
+    size = p.stat().st_size
+    if size > max_bytes:
+        raise ValueError(f"File '{p.name}' ({size:,} bytes) exceeds maximum safe read limit ({max_bytes:,} bytes)")
+    return p.read_bytes()

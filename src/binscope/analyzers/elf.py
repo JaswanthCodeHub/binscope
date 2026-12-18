@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import struct
 from typing import Any
 
-from binscope.models import ArtifactReport, HardeningSummary, ImportEntry, SectionInfo
+from binscope.models import ArtifactReport, ComponentEntry, HardeningSummary, ImportEntry, SectionInfo
 from binscope.utils import read_cstring, safe_slice, shannon_entropy
 
 ELF_MACHINES: dict[int, str] = {
@@ -108,7 +109,7 @@ def analyze_elf(data: bytes, report: ArtifactReport) -> ArtifactReport:
 
     for i in range(min(e_phnum, 128)):
         off = e_phoff + i * e_phentsize
-        if e_phentsize < (56 if is_64 else 32) or off + e_phentsize > len(data):
+        if off < 0 or e_phentsize < (56 if is_64 else 32) or off + e_phentsize > len(data):
             break
         if is_64:
             p_type, p_flags, p_offset, p_vaddr, _paddr, p_filesz, _memsz, _align = struct.unpack_from(
@@ -136,7 +137,7 @@ def analyze_elf(data: bytes, report: ArtifactReport) -> ArtifactReport:
     raw_sections: list[dict[str, Any]] = []
     for i in range(min(e_shnum, 256)):
         off = e_shoff + i * e_shentsize
-        if e_shentsize < (64 if is_64 else 40) or off + e_shentsize > len(data):
+        if off < 0 or e_shentsize < (64 if is_64 else 40) or off + e_shentsize > len(data):
             break
         if is_64:
             sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, _align, sh_entsize = struct.unpack_from(
@@ -297,6 +298,30 @@ def analyze_elf(data: bytes, report: ArtifactReport) -> ArtifactReport:
     for lib in needed_libs:
         if lib not in present_libs:
             report.imports.append(ImportEntry(library=lib, symbol="<DT_NEEDED>"))
+        m = re.match(r"^([A-Za-z0-9_+.-]+)\.so\.(\d+(?:\.\d+)*)$", lib)
+        if m:
+            report.components.append(
+                ComponentEntry(
+                    name=m.group(1),
+                    version=m.group(2),
+                    ecosystem="elf-so",
+                    source="ELF:DT_NEEDED",
+                    confidence=0.65,
+                )
+            )
+
+    if soname:
+        m_so = re.match(r"^([A-Za-z0-9_+.-]+)\.so\.(\d+(?:\.\d+)*)$", soname)
+        if m_so:
+            report.components.append(
+                ComponentEntry(
+                    name=m_so.group(1),
+                    version=m_so.group(2),
+                    ecosystem="elf-so",
+                    source="ELF:DT_SONAME",
+                    confidence=0.75,
+                )
+            )
 
     report.exports = sorted(set(exported_syms))
 

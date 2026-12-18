@@ -46,7 +46,16 @@ def render_cyclonedx_sbom(report: ArtifactReport) -> str:
     for dylib in report.format_details.get("dylibs", []):
         add_component(dylib, "library", props={"source": "macho:LC_LOAD_DYLIB"})
 
-    # 2. Embedded native artifacts (APK .so, ASAR .node/.dll)
+    # 2. Versioned software components extracted from manifests/resources
+    for comp in report.components:
+        add_component(
+            comp.name,
+            "library",
+            version=comp.version,
+            props={"ecosystem": comp.ecosystem, "source": comp.source, "confidence": str(comp.confidence)},
+        )
+
+    # 3. Embedded native artifacts (APK .so, ASAR .node/.dll)
     for emb in report.embedded_artifacts:
         add_component(
             emb.target_name,
@@ -54,6 +63,13 @@ def render_cyclonedx_sbom(report: ArtifactReport) -> str:
             sha256=emb.sha256,
             props={"format": emb.artifact_type, "architecture": emb.architecture},
         )
+        for sub_comp in emb.components:
+            add_component(
+                sub_comp.name,
+                "library",
+                version=sub_comp.version,
+                props={"ecosystem": sub_comp.ecosystem, "source": f"embedded:{emb.target_name}"},
+            )
         for sub_imp in emb.imports:
             if sub_imp.library not in {"dynamic", "android-dex", "npm"}:
                 add_component(sub_imp.library, "library", props={"source": f"embedded:{emb.target_name}"})

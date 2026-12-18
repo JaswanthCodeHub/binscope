@@ -20,6 +20,8 @@ from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
 from binscope.reporters.sbom import render_cyclonedx_sbom
 from binscope.reporters.terminal import render_diff_terminal, render_scan_terminal
 from binscope.rules.capabilities import IMPORT_CAPABILITY_RULES
+from binscope.utils import detect_artifact_type
+from binscope.verify import verify_artifact_signature
 
 
 def _write_or_print(text: str, output_path: str | None) -> None:
@@ -39,10 +41,21 @@ def _exceeds_threshold(severities: list[str], threshold: str | None) -> bool:
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
+    target_path = Path(args.target)
+    if target_path.is_dir():
+        # Support `binscope scan ./release` uniformly in addition to `binscope scan-dir`
+        args.directory = args.target
+        args.max_files = getattr(args, "max_files", 200)
+        return _cmd_scan_dir(args)
+
     report = analyze_file(
         args.target,
         rules_path=args.rules,
         rea_bundle_path=args.rea_bundle,
+        yara_path=args.yara,
+        yara_timeout=args.yara_timeout,
+        cve_db_path=args.cve_db,
+        online_osv=args.online_osv,
     )
 
     if args.rea_plan:
@@ -173,6 +186,44 @@ def _cmd_release(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify(args: argparse.Namespace) -> int:
+    p = Path(args.target)
+    if not p.is_file():
+        raise FileNotFoundError(f"Target not found: {p}")
+    data = p.read_bytes()
+    atype = detect_artifact_type(p, data)
+    sig = verify_artifact_signature(
+        data,
+        atype,
+        target_path=p,
+        sigstore_bundle=args.sigstore,
+        checksums_path=args.checksums,
+    )
+    if args.format == "json":
+        from dataclasses import asdict
+
+        rendered = json.dumps(asdict(sig), indent=2)
+    else:
+        rendered = "\n".join(
+            [
+                f"Target        : {p.name} ({atype.upper()})",
+                f"Status        : {sig.status.upper()}",
+                f"Scheme        : {sig.scheme}",
+                f"Trust Verified: {sig.trust_verified}",
+                f"Signer        : {sig.signer or '-'}",
+                f"Issuer        : {sig.issuer or '-'}",
+                f"Algorithm     : {sig.algorithm or '-'}",
+                f"Details       : {sig.details}",
+            ]
+        )
+    _write_or_print(rendered, args.output)
+    if args.require_valid and sig.status != "valid":
+        return 2
+    if sig.status == "invalid":
+        return 2
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="binscope",
@@ -192,6 +243,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan_p.add_argument("-o", "--output", help="Write report output to file instead of stdout")
     scan_p.add_argument("--rules", help="Path to custom YAML detection rules")
+    scan_p.add_argument("--yara", help="Path to YARA rule file or directory")
+    scan_p.add_argument("--yara-timeout", type=float, default=10.0, help="YARA scan timeout in seconds")
+    scan_p.add_argument("--cve-db", help="Path to custom offline CVE JSON database")
+    scan_p.add_argument("--online-osv", action="store_true", help="Opt in to querying OSV.dev for extracted components")
     scan_p.add_argument("--rea-bundle", help="Path to exported REA JSON evidence bundle")
     scan_p.add_argument("--rea-plan", help="Write a Ghidra/JADX/REA follow-up checklist JSON")
     scan_p.add_argument(
@@ -278,6 +333,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with code 2 if any artifact finding meets or exceeds severity threshold",
     )
     rel_p.set_defaults(func=_cmd_release)
+
+    ver_p = sub.add_parser("verify", help="Verify cryptographic signatures (Authenticode, Mach-O, APK, JAR, Sigstore, SHA256SUMS)")
+    ver_p.add_argument("target", help="Path to artifact to verify")
+    ver_p.add_argument("--sigstore", help="Path to Sigstore bundle (.sigstore / .bundle)")
+    ver_p.add_argument("--checksums", help="Path to SHA256SUMS.txt manifest")
+    ver_p.add_argument("-f", "--format", choices=["terminal", "json"], default="terminal")
+    ver_p.add_argument("-o", "--output", help="Write output to file instead of stdout")
+    ver_p.add_argument("--require-valid", action="store_true", help="Exit 2 unless signature status is strictly 'valid'")
+    ver_p.set_defaults(func=_cmd_verify)
 
     return parser
 
