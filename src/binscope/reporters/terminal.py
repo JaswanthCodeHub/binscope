@@ -17,6 +17,10 @@ def _fmt_flag(val: bool | str | None) -> str:
 
 def render_scan_terminal(report: ArtifactReport) -> str:
     lib_count = len({i.library for i in report.imports})
+    sig_label = f"{report.signature.status.upper()} ({report.signature.scheme})"
+    if report.signature.signer:
+        sig_label += f" [{report.signature.signer}]"
+
     lines: list[str] = [
         "=" * 72,
         f"BinScope v{report.tool_version} - Artifact Audit Report",
@@ -26,6 +30,8 @@ def render_scan_terminal(report: ArtifactReport) -> str:
         f"Size        : {report.file_size:,} bytes (entropy: {report.overall_entropy:.2f} bits/byte)",
         f"SHA-256     : {report.sha256}",
         f"Symbols     : {len(report.imports)} imports ({lib_count} libs) | {len(report.exports)} exports",
+        f"Signature   : {sig_label}",
+        f"Inventory   : {len(report.components)} components | {len(report.vulnerabilities)} CVE(s) | {len(report.yara_matches)} YARA",
         f"Risk Score  : {report.risk_score}/100 (max severity: {report.max_severity().upper()})",
         "",
         "Hardening Posture:",

@@ -118,6 +118,16 @@ def render_scan_html(report: ArtifactReport) -> str:
             continue
         meta_rows.append(f"<tr><td><code>{_esc(key)}</code></td><td><code>{_esc(val)}</code></td></tr>")
 
+    vuln_rows = []
+    for v in report.vulnerabilities:
+        vuln_rows.append(
+            f"<tr><td><span class='badge sev-{_esc(v.severity)}'>{_esc(v.severity.upper())}</span></td>"
+            f"<td><code>{_esc(v.cve_id)}</code></td>"
+            f"<td><code>{_esc(v.component)}@{_esc(v.installed_version)}</code></td>"
+            f"<td><code>{_esc(v.fixed_version or 'N/A')}</code></td>"
+            f"<td>{_esc(v.summary)}</td></tr>"
+        )
+
     posture_html = " ".join(
         [
             _posture_badge("ASLR", report.hardening.aslr),
@@ -157,8 +167,17 @@ def render_scan_html(report: ArtifactReport) -> str:
   </div>
 
   <div class="section">
-    <h2>Hardening Posture</h2>
+    <h2>Hardening Posture &amp; Signature Verification</h2>
     <div>{posture_html}</div>
+    <p class="sub" style="margin-top:10px">Signature Status: <strong>{_esc(report.signature.status.upper())}</strong> ({_esc(report.signature.scheme)}) — {_esc(report.signature.details)}</p>
+  </div>
+
+  <div class="section">
+    <h2>Vulnerabilities ({len(report.vulnerabilities)})</h2>
+    <table>
+      <thead><tr><th>Severity</th><th>CVE</th><th>Component</th><th>Fixed In</th><th>Summary</th></tr></thead>
+      <tbody>{''.join(vuln_rows) or '<tr><td colspan="5">No matched CVEs.</td></tr>'}</tbody>
+    </table>
   </div>
 
   <div class="section">

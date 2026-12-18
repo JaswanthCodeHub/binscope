@@ -587,6 +587,199 @@ def _evaluate_indicators(report: ArtifactReport) -> list[Finding]:
     return findings
 
 
+def _evaluate_jar_and_wasm(report: ArtifactReport) -> list[Finding]:
+    findings: list[Finding] = []
+    if report.artifact_type == "jar":
+        if report.hardening.signed is False:
+            findings.append(
+                Finding(
+                    rule_id="JAR-UNSIGNED",
+                    title="Java JAR archive is unsigned",
+                    severity="info",
+                    category="supply-chain",
+                    description="No META-INF/*.SF and certificate block found in JAR archive.",
+                    recommendation="Sign distributed JAR packages with jarsigner or Sigstore.",
+                    evidence=[EvidenceItem("archive_member", "META-INF/", "No JAR signature files")],
+                )
+            )
+        apis = set(report.format_details.get("java_api_markers", []))
+        if "ObjectInputStream" in apis:
+            findings.append(
+                Finding(
+                    rule_id="CAP-JAVA-DESERIALIZATION",
+                    title="Java ObjectInputStream deserialization API referenced",
+                    severity="medium",
+                    category="execution",
+                    description="Deserializing untrusted streams with ObjectInputStream can permit gadget execution.",
+                    recommendation="Use safe serialization formats (JSON) or Look-Ahead ObjectInputStream filters.",
+                    evidence=[EvidenceItem("import", "jvm!ObjectInputStream", "Class bytecode references java/io/ObjectInputStream")],
+                )
+            )
+        if "InitialContext.lookup" in apis:
+            findings.append(
+                Finding(
+                    rule_id="CAP-JAVA-JNDI-LOOKUP",
+                    title="Java JNDI InitialContext lookup referenced",
+                    severity="medium",
+                    category="network",
+                    description="Dynamic JNDI lookups can expose remote class loading if names derive from untrusted input.",
+                    recommendation="Restrict JNDI protocols and validate lookup targets.",
+                    evidence=[EvidenceItem("import", "jvm!InitialContext.lookup", "Class bytecode references javax/naming/InitialContext")],
+                )
+            )
+        if "Runtime.exec" in apis or "ProcessBuilder" in apis:
+            findings.append(
+                Finding(
+                    rule_id="CAP-EXEC-PROCESS",
+                    title="Java OS process execution API referenced",
+                    severity="medium",
+                    category="execution",
+                    description="Bytecode references java.lang.Runtime or ProcessBuilder.",
+                    evidence=[EvidenceItem("import", f"jvm!{api}", "Referenced in .class bytecode") for api in sorted(apis & {"Runtime.exec", "ProcessBuilder"})],
+                )
+            )
+
+    elif report.artifact_type == "wasm":
+        for imp in report.imports:
+            if any(k in imp.symbol.lower() for k in ("eval", "emscripten_run_script", "fd_write", "sock_")):
+                sev = "high" if "run_script" in imp.symbol.lower() or "eval" in imp.symbol.lower() else "info"
+                findings.append(
+                    Finding(
+                        rule_id="WASM-HOST-CAPABILITY",
+                        title=f"WebAssembly host import '{imp.qualified_name}'",
+                        severity=sev,
+                        category="execution" if sev == "high" else "network",
+                        description="WASM module imports a host/WASI runtime bridge capability.",
+                        evidence=[EvidenceItem("import", imp.qualified_name, "WASM Import section entry")],
+                    )
+                )
+    return findings
+
+
+def _evaluate_safety_and_mismatch(report: ArtifactReport) -> list[Finding]:
+    findings: list[Finding] = []
+    if report.format_mismatch:
+        mm = report.format_mismatch
+        findings.append(
+            Finding(
+                rule_id="FORMAT-EXTENSION-MISMATCH",
+                title=f"File extension '{mm['extension']}' does not match detected magic '{mm['detected_type']}'",
+                severity="high",
+                category="obfuscation",
+                description=(
+                    f"Filename extension '{mm['extension']}' normally indicates {mm['expected_type']}, "
+                    f"but binary header bytes identify {mm['detected_type'].upper()}."
+                ),
+                recommendation="Verify file provenance; spoofed extensions are commonly used to disguise executables.",
+                evidence=[
+                    EvidenceItem(
+                        "header",
+                        report.target_name,
+                        f"extension={mm['extension']} magic={mm['detected_type']}",
+                    )
+                ],
+            )
+        )
+
+    for ev in report.format_details.get("safety_events", []):
+        code = ev.get("code", "ARCHIVE-SAFETY")
+        sev = "high" if "TRAVERSAL" in code or "BOMB" in code or "SYMLINK" in code else "medium"
+        findings.append(
+            Finding(
+                rule_id=code,
+                title=f"Archive parser safety guard triggered ({code})",
+                severity=sev,
+                category="supply-chain",
+                description=ev.get("detail", "Malformed or potentially hazardous archive structure skipped."),
+                recommendation="Inspect container integrity before extracting or executing members.",
+                evidence=[EvidenceItem("archive_member", ev.get("target", ""), ev.get("detail", ""))],
+            )
+        )
+    return findings
+
+
+def _evaluate_signature(report: ArtifactReport) -> list[Finding]:
+    sig = report.signature
+    if sig.status == "invalid":
+        return [
+            Finding(
+                rule_id="SIG-INVALID",
+                title=f"Cryptographic {sig.scheme} signature failed verification",
+                severity="critical",
+                category="supply-chain",
+                description=sig.details or "Digital signature digest or cryptographic verification failed.",
+                recommendation="Do NOT trust or deploy this artifact; it may be corrupted or tampered with after signing.",
+                confidence="observed",
+                confidence_score=0.98,
+                evidence=[EvidenceItem("header", sig.scheme, sig.details)],
+            )
+        ]
+    if sig.status == "untrusted":
+        return [
+            Finding(
+                rule_id="SIG-UNTRUSTED",
+                title=f"Signature ({sig.scheme}) is not anchored to a trusted authority",
+                severity="medium",
+                category="supply-chain",
+                description=sig.details or "Artifact is self-signed, ad-hoc signed, or expired.",
+                recommendation="Verify publisher certificate thumbprint out-of-band or sign with a trusted CA/Sigstore identity.",
+                evidence=[EvidenceItem("header", sig.scheme, f"signer={sig.signer or 'unknown'}; {sig.details}")],
+            )
+        ]
+    return []
+
+
+def _evaluate_vulnerabilities_and_yara(report: ArtifactReport) -> list[Finding]:
+    findings: list[Finding] = []
+    for v in report.vulnerabilities:
+        findings.append(
+            Finding(
+                rule_id=f"CVE-{v.cve_id}" if not v.cve_id.startswith("CVE-") else v.cve_id,
+                title=f"{v.cve_id}: {v.component} {v.installed_version} ({v.affected_range})",
+                severity=v.severity if v.severity in SEVERITY_ORDER else "high",
+                category="vulnerability",
+                description=v.summary or f"Component {v.component} version {v.installed_version} falls in {v.affected_range}.",
+                recommendation=f"Upgrade {v.component} to {v.fixed_version} or later." if v.fixed_version else "Apply vendor security patch.",
+                confidence="observed" if v.confidence >= 0.8 else "inferred",
+                confidence_score=v.confidence,
+                evidence=[
+                    EvidenceItem(
+                        "manifest",
+                        f"{v.component}@{v.installed_version}",
+                        f"Matched {v.source} range {v.affected_range} (fixed: {v.fixed_version or 'N/A'})",
+                    )
+                ],
+            )
+        )
+
+    for ym in report.yara_matches:
+        sev = str(ym.meta.get("severity", "medium")).lower()
+        if sev not in SEVERITY_ORDER:
+            sev = "medium"
+        desc = str(ym.meta.get("description", f"Matched YARA rule '{ym.rule}' ({ym.namespace})"))
+        findings.append(
+            Finding(
+                rule_id=f"YARA-{ym.rule}",
+                title=f"YARA rule match: {ym.rule}",
+                severity=sev,
+                category="yara",
+                description=desc,
+                confidence="observed",
+                confidence_score=0.9 if ym.confidence == "high" else 0.75,
+                evidence=[
+                    EvidenceItem(
+                        "string",
+                        f"offset {hex(s['offset'])}",
+                        f"{s['identifier']}: {s['preview']}",
+                    )
+                    for s in ym.strings[:6]
+                ]
+                or [EvidenceItem("header", ym.namespace, f"YARA condition matched in {ym.rule}")],
+            )
+        )
+    return findings
+
+
 def load_custom_rules(rules_path: str | Path) -> list[dict[str, Any]]:
     """Load declarative YAML custom rules from disk."""
     raw = Path(rules_path).read_text(encoding="utf-8")
@@ -687,6 +880,10 @@ def evaluate_all_rules(
     all_findings.extend(_evaluate_hardening(report))
     all_findings.extend(_evaluate_imports_and_capabilities(report))
     all_findings.extend(_evaluate_asar_and_apk(report))
+    all_findings.extend(_evaluate_jar_and_wasm(report))
+    all_findings.extend(_evaluate_safety_and_mismatch(report))
+    all_findings.extend(_evaluate_signature(report))
+    all_findings.extend(_evaluate_vulnerabilities_and_yara(report))
     all_findings.extend(_evaluate_indicators(report))
     if custom_rules:
         all_findings.extend(apply_custom_rules(data, report, custom_rules))

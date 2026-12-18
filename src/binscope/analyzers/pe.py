@@ -6,7 +6,7 @@ import struct
 from datetime import datetime, timezone
 from typing import Any
 
-from binscope.models import ArtifactReport, HardeningSummary, ImportEntry, SectionInfo
+from binscope.models import ArtifactReport, ComponentEntry, HardeningSummary, ImportEntry, SectionInfo
 from binscope.utils import read_cstring, safe_slice, shannon_entropy
 
 PE_MACHINES: dict[int, str] = {
@@ -231,6 +231,80 @@ def _parse_clr_info(
     return result
 
 
+def _parse_pe_version_info(
+    data: bytes,
+    rsrc_rva: int,
+    sections: list[SectionInfo],
+    size_of_headers: int,
+) -> dict[str, str]:
+    """Walk PE RT_VERSION (16) resource directory and extract UTF-16LE StringFileInfo metadata."""
+    rsrc_off = _rva_to_offset(rsrc_rva, sections, size_of_headers)
+    if rsrc_off is None or rsrc_off + 16 > len(data):
+        return {}
+
+    def walk_dir(dir_off: int) -> list[tuple[int, int, bool]]:
+        if dir_off < 0 or dir_off + 16 > len(data):
+            return []
+        _chars, _ts, _maj, _min, named_cnt, id_cnt = struct.unpack_from("<IIHHHH", data, dir_off)
+        total = min(named_cnt + id_cnt, 128)
+        entries: list[tuple[int, int, bool]] = []
+        for idx in range(total):
+            e_off = dir_off + 16 + idx * 8
+            if e_off + 8 > len(data):
+                break
+            name_or_id, offset_to_data = struct.unpack_from("<II", data, e_off)
+            is_dir = bool(offset_to_data & 0x80000000)
+            rel_off = offset_to_data & 0x7FFFFFFF
+            entries.append((name_or_id, rel_off, is_dir))
+        return entries
+
+    # Level 1: Type == 16 (RT_VERSION)
+    ver_data_rva = None
+    ver_data_size = 0
+    for type_id, rel_l2, is_dir in walk_dir(rsrc_off):
+        if type_id == 16 and is_dir:
+            for _name_id, rel_l3, is_dir2 in walk_dir(rsrc_off + rel_l2):
+                if is_dir2:
+                    for _lang_id, rel_leaf, is_dir3 in walk_dir(rsrc_off + rel_l3):
+                        if not is_dir3 and rsrc_off + rel_leaf + 16 <= len(data):
+                            ver_data_rva, ver_data_size, _cp, _res = struct.unpack_from(
+                                "<IIII", data, rsrc_off + rel_leaf
+                            )
+                            break
+                if ver_data_rva:
+                    break
+        if ver_data_rva:
+            break
+
+    if not ver_data_rva or ver_data_size <= 0 or ver_data_size > 128 * 1024:
+        return {}
+    blob_off = _rva_to_offset(ver_data_rva, sections, size_of_headers)
+    if blob_off is None:
+        return {}
+    blob = safe_slice(data, blob_off, ver_data_size)
+    if not blob:
+        return {}
+
+    # Extract standard StringTable keys from UTF-16LE VersionInfo resource safely.
+    text = blob.decode("utf-16-le", errors="ignore")
+    out: dict[str, str] = {}
+    for key in ("ProductName", "ProductVersion", "FileVersion", "CompanyName", "OriginalFilename", "FileDescription"):
+        marker = f"{key}\x00"
+        pos = text.find(marker)
+        if pos == -1:
+            continue
+        val_start = pos + len(marker)
+        while val_start < len(text) and text[val_start] == "\x00":
+            val_start += 1
+        val_end = text.find("\x00", val_start)
+        if val_end == -1:
+            val_end = min(len(text), val_start + 128)
+        val = text[val_start:val_end].strip()
+        if val and all(ord(ch) >= 32 for ch in val[:40]):
+            out[key] = val[:128]
+    return out
+
+
 def analyze_pe(data: bytes, report: ArtifactReport) -> ArtifactReport:
     """Populate ArtifactReport by parsing PE headers, sections, directories, and hardening."""
     if len(data) < 64 or data[:2] != b"MZ":
@@ -238,8 +312,8 @@ def analyze_pe(data: bytes, report: ArtifactReport) -> ArtifactReport:
         return report
 
     lfanew = struct.unpack_from("<I", data, 60)[0]
-    if lfanew + 24 > len(data) or data[lfanew : lfanew + 4] != b"PE\x00\x00":
-        report.warnings.append("Invalid PE signature")
+    if lfanew < 64 or lfanew + 24 > len(data) or data[lfanew : lfanew + 4] != b"PE\x00\x00":
+        report.warnings.append("Invalid or out-of-bounds PE signature")
         return report
 
     coff_off = lfanew + 4
@@ -345,6 +419,22 @@ def analyze_pe(data: bytes, report: ArtifactReport) -> ArtifactReport:
     if len(data_dirs) > 14 and data_dirs[14][0] > 0:
         clr_info = _parse_clr_info(data, data_dirs[14][0], report.sections, size_of_headers)
 
+    version_info: dict[str, str] = {}
+    if len(data_dirs) > 2 and data_dirs[2][0] > 0:
+        version_info = _parse_pe_version_info(data, data_dirs[2][0], report.sections, size_of_headers)
+        prod_name = version_info.get("ProductName") or version_info.get("OriginalFilename")
+        prod_ver = version_info.get("ProductVersion") or version_info.get("FileVersion")
+        if prod_name and prod_ver:
+            report.components.append(
+                ComponentEntry(
+                    name=prod_name,
+                    version=prod_ver.split()[0].strip(","),
+                    ecosystem="windows-pe",
+                    source="PE:VS_VERSION_INFO",
+                    confidence=0.85,
+                )
+            )
+
     try:
         compile_dt = datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
     except (OverflowError, OSError, ValueError):
@@ -359,6 +449,7 @@ def analyze_pe(data: bytes, report: ArtifactReport) -> ArtifactReport:
         "compile_timestamp": compile_dt,
         "export_dll_name": export_dll,
         "authenticode": cert_info,
+        **({"version_info": version_info} if version_info else {}),
         **debug_info,
         **clr_info,
     }

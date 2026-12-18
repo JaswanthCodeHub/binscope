@@ -67,6 +67,17 @@ def diff_reports(baseline: ArtifactReport, target: ArtifactReport) -> DiffReport
     base_findings = {(f.rule_id, f.title): asdict(f) for f in baseline.findings}
     curr_findings = {(f.rule_id, f.title): asdict(f) for f in target.findings}
 
+    base_vulns = {(v.cve_id, v.component, v.installed_version): asdict(v) for v in baseline.vulnerabilities}
+    curr_vulns = {(v.cve_id, v.component, v.installed_version): asdict(v) for v in target.vulnerabilities}
+
+    sig_change = None
+    if baseline.signature.status != target.signature.status or baseline.signature.scheme != target.signature.scheme:
+        sig_change = {
+            "baseline": baseline.signature.status,
+            "target": target.signature.status,
+            "scheme": target.signature.scheme,
+        }
+
     # Recursively diff matching embedded native binaries (e.g., lib/*.so inside APK or .node inside ASAR)
     base_emb = {e.target_name: e for e in baseline.embedded_artifacts}
     curr_emb = {e.target_name: e for e in target.embedded_artifacts}
@@ -104,5 +115,8 @@ def diff_reports(baseline: ArtifactReport, target: ArtifactReport) -> DiffReport
         removed_files=sorted(base_files - curr_files),
         added_findings=[curr_findings[k] for k in sorted(set(curr_findings) - set(base_findings))],
         removed_findings=[base_findings[k] for k in sorted(set(base_findings) - set(curr_findings))],
+        added_vulnerabilities=[curr_vulns[k] for k in sorted(set(curr_vulns) - set(base_vulns))],
+        removed_vulnerabilities=[base_vulns[k] for k in sorted(set(base_vulns) - set(curr_vulns))],
+        signature_change=sig_change,
         embedded_diffs=embedded_diffs,
     )

@@ -8,7 +8,8 @@ import struct
 from typing import Any, Callable
 
 from binscope.analyzers.indicators import scan_text_indicators
-from binscope.models import ArtifactReport, HardeningSummary, ImportEntry, SectionInfo
+from binscope.models import ArtifactReport, ComponentEntry, HardeningSummary, ImportEntry, SectionInfo
+from binscope.safety import ArchiveBudget, is_unsafe_archive_path
 from binscope.utils import safe_slice, shannon_entropy
 
 MAX_ASAR_FILES = 10000
@@ -26,12 +27,23 @@ JS_CAPABILITY_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 
+def _clean_npm_version(spec: str) -> str:
+    cleaned = str(spec).strip().lstrip("^~>=< ")
+    m = re.match(r"^(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.]+)?)", cleaned)
+    return m.group(1) if m else ""
+
+
 def _walk_asar_tree(
     node: dict[str, Any],
     prefix: str,
     entries: list[dict[str, Any]],
+    budget: ArchiveBudget,
+    depth: int = 0,
 ) -> None:
     if len(entries) >= MAX_ASAR_FILES:
+        return
+    if depth > budget.max_json_depth:
+        budget.record_event("ASAR-MAX-JSON-DEPTH", prefix or "/", f"Exceeded max ASAR tree depth ({budget.max_json_depth})")
         return
     files_map = node.get("files")
     if not isinstance(files_map, dict):
@@ -40,8 +52,12 @@ def _walk_asar_tree(
         if not isinstance(meta, dict):
             continue
         rel_path = f"{prefix}/{name}" if prefix else name
+        unsafe_reason = is_unsafe_archive_path(rel_path)
+        if unsafe_reason:
+            budget.record_event("ARCHIVE-PATH-TRAVERSAL", rel_path, unsafe_reason)
+            continue
         if "files" in meta:
-            _walk_asar_tree(meta, rel_path, entries)
+            _walk_asar_tree(meta, rel_path, entries, budget, depth + 1)
         else:
             offset_raw = meta.get("offset")
             size_raw = meta.get("size", 0)
@@ -68,8 +84,10 @@ def analyze_asar(
     data: bytes,
     report: ArtifactReport,
     nested_analyzer: Callable[[bytes, str], ArtifactReport] | None = None,
+    budget: ArchiveBudget | None = None,
 ) -> ArtifactReport:
     """Parse an Electron ASAR archive and audit its JS bundles, manifests, and native addons."""
+    active_budget = budget or ArchiveBudget()
     if len(data) < 16:
         report.warnings.append("Truncated ASAR header")
         return report
@@ -81,7 +99,7 @@ def analyze_asar(
         report.warnings.append("Malformed ASAR pickle header")
         return report
 
-    if header_size_pickle != 4 or 16 + json_len > len(data):
+    if header_size_pickle != 4 or json_len == 0 or 16 + json_len > len(data) or json_len > 16 * 1024 * 1024:
         report.warnings.append("Invalid ASAR header lengths")
         return report
 
@@ -91,11 +109,15 @@ def analyze_asar(
         report.warnings.append(f"Invalid ASAR JSON index: {exc}")
         return report
 
+    if not isinstance(header_obj, dict):
+        report.warnings.append("ASAR header root must be a JSON object")
+        return report
+
     payload_base = 8 + header_bytes_len
     report.architecture = "javascript/electron"
 
     entries: list[dict[str, Any]] = []
-    _walk_asar_tree(header_obj, "", entries)
+    _walk_asar_tree(header_obj, "", entries, active_budget)
 
     package_meta: dict[str, Any] = {}
     js_capabilities: list[dict[str, Any]] = []
@@ -108,9 +130,15 @@ def analyze_asar(
         offset = entry["offset"]
         if entry["unpacked"] or offset < 0 or size <= 0:
             continue
-
         abs_off = payload_base + offset
-        blob = safe_slice(data, abs_off, min(size, MAX_SCRIPT_SCAN_BYTES))
+        if abs_off + size > len(data):
+            active_budget.record_event("ASAR-OUT-OF-BOUNDS", rel_path, "Entry offset/size exceeds archive size")
+            continue
+        read_size = min(size, MAX_SCRIPT_SCAN_BYTES)
+        if not active_budget.consume(rel_path, read_size):
+            break
+
+        blob = safe_slice(data, abs_off, read_size)
         if not blob:
             continue
 
@@ -119,15 +147,41 @@ def analyze_asar(
             try:
                 pkg = json.loads(blob.decode("utf-8", errors="replace"))
                 if isinstance(pkg, dict):
+                    deps = pkg.get("dependencies") or {}
+                    dev_deps = pkg.get("devDependencies") or {}
                     package_meta = {
                         "name": pkg.get("name"),
                         "version": pkg.get("version"),
                         "main": pkg.get("main"),
-                        "dependencies": sorted(list((pkg.get("dependencies") or {}).keys())),
-                        "scripts": list((pkg.get("scripts") or {}).keys()),
+                        "dependencies": sorted(list(deps.keys())) if isinstance(deps, dict) else [],
+                        "scripts": list((pkg.get("scripts") or {}).keys()) if isinstance(pkg.get("scripts"), dict) else [],
                     }
-                    for dep in package_meta["dependencies"]:
-                        report.imports.append(ImportEntry(library="npm", symbol=dep))
+                    if isinstance(deps, dict):
+                        for dep, ver_spec in deps.items():
+                            report.imports.append(ImportEntry(library="npm", symbol=str(dep)))
+                            ver = _clean_npm_version(str(ver_spec))
+                            if ver:
+                                report.components.append(
+                                    ComponentEntry(
+                                        name=str(dep),
+                                        version=ver,
+                                        ecosystem="npm",
+                                        source="ASAR:package.json",
+                                        confidence=0.85,
+                                    )
+                                )
+                    if isinstance(dev_deps, dict) and "electron" in dev_deps:
+                        ver = _clean_npm_version(str(dev_deps["electron"]))
+                        if ver:
+                            report.components.append(
+                                ComponentEntry(
+                                    name="electron",
+                                    version=ver,
+                                    ecosystem="npm",
+                                    source="ASAR:package.json",
+                                    confidence=0.9,
+                                )
+                            )
             except json.JSONDecodeError:
                 report.warnings.append("Failed to parse root package.json in ASAR")
 
@@ -151,7 +205,7 @@ def analyze_asar(
                             }
                         )
 
-        elif lower.endswith((".node", ".dll", ".so", ".dylib", ".exe")) and size <= 12 * 1024 * 1024:
+        elif lower.endswith((".node", ".dll", ".pyd", ".so", ".dylib", ".exe")) and size <= 12 * 1024 * 1024:
             native_addons.append(rel_path)
             if nested_analyzer is not None and len(report.embedded_artifacts) < 12:
                 full_blob = safe_slice(data, abs_off, size)
@@ -189,6 +243,7 @@ def analyze_asar(
         "native_addons": native_addons,
         "js_capabilities": js_capabilities,
         "unpacked_count": sum(1 for e in entries if e["unpacked"]),
+        "safety_events": active_budget.safety_events,
     }
 
     report.hardening = HardeningSummary(

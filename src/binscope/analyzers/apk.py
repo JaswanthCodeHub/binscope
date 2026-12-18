@@ -1,4 +1,4 @@
-"""Android APK, Binary XML (AXML), DEX, and generic ZIP archive analyzer."""
+"""Android APK, Binary XML (AXML), DEX, Python Wheel, and ZIP archive analyzer."""
 
 from __future__ import annotations
 
@@ -10,7 +10,20 @@ import zipfile
 from typing import Any, Callable
 
 from binscope.analyzers.indicators import scan_indicators
-from binscope.models import ArtifactReport, HardeningSummary, ImportEntry, SectionInfo
+from binscope.models import (
+    ArtifactReport,
+    ComponentEntry,
+    HardeningSummary,
+    ImportEntry,
+    SectionInfo,
+)
+from binscope.safety import (
+    ArchiveBudget,
+    check_zip_member_metadata,
+    is_unsafe_archive_path,
+    is_zip_symlink,
+    read_zip_member_safely,
+)
 from binscope.utils import shannon_entropy
 
 RES_XML_TYPE = 0x0003
@@ -50,7 +63,6 @@ DEX_API_MARKERS: list[tuple[str, bytes, str]] = [
     ("OkHttp", b"okhttp3/", "OkHttp network library"),
 ]
 
-MAX_ARCHIVE_SCAN_FILE_BYTES = 16 * 1024 * 1024
 MAX_EMBEDDED_NATIVE_BINS = 24
 
 
@@ -92,7 +104,7 @@ def _parse_string_pool(chunk: bytes) -> list[str]:
             break
         rel_off = struct.unpack_from("<I", chunk, off_pos)[0]
         abs_off = strings_start + rel_off
-        if abs_off >= len(chunk):
+        if abs_off < 0 or abs_off >= len(chunk):
             strings.append("")
             continue
         if is_utf8:
@@ -198,7 +210,7 @@ def parse_android_manifest(raw: bytes) -> dict[str, Any]:
             tag_name = strings[name_idx] if 0 <= name_idx < len(strings) else ""
             attrs: dict[str, Any] = {}
             attr_base = cheader + attr_start if attr_start >= 20 else cheader + 20
-            for idx in range(attr_count):
+            for idx in range(min(attr_count, 512)):
                 a_off = attr_base + idx * max(attr_size, 20)
                 if a_off + 20 > len(chunk):
                     break
@@ -250,13 +262,51 @@ def parse_android_manifest(raw: bytes) -> dict[str, Any]:
     return meta
 
 
+def _parse_wheel_metadata(raw_text: str) -> tuple[ComponentEntry | None, list[ComponentEntry]]:
+    """Parse Python wheel .dist-info/METADATA into root and dependency components."""
+    name = ""
+    version = ""
+    deps: list[ComponentEntry] = []
+    for line in raw_text.splitlines():
+        if line.startswith("Name: "):
+            name = line[6:].strip()
+        elif line.startswith("Version: "):
+            version = line[9:].strip()
+        elif line.startswith("Requires-Dist: "):
+            req = line[15:].split(";", 1)[0].strip()
+            m = re.match(r"^([A-Za-z0-9_.-]+)\s*(?:\(([^)]+)\)|([><=!~].+))?$", req)
+            if m:
+                dep_name = m.group(1)
+                dep_ver_spec = (m.group(2) or m.group(3) or "").strip()
+                exact_m = re.search(r"==\s*([A-Za-z0-9_.+-]+)", dep_ver_spec)
+                deps.append(
+                    ComponentEntry(
+                        name=dep_name,
+                        version=exact_m.group(1) if exact_m else "",
+                        ecosystem="pypi",
+                        source="WHL:METADATA",
+                        confidence=0.9 if exact_m else 0.5,
+                    )
+                )
+        elif line.strip() == "":
+            break
+    root_comp = (
+        ComponentEntry(name=name, version=version, ecosystem="pypi", source="WHL:METADATA", confidence=0.95)
+        if name
+        else None
+    )
+    return root_comp, deps
+
+
 def analyze_apk_or_zip(
     data: bytes,
     report: ArtifactReport,
     is_apk: bool,
     nested_analyzer: Callable[[bytes, str], ArtifactReport] | None = None,
+    budget: ArchiveBudget | None = None,
 ) -> ArtifactReport:
-    """Analyze an Android APK or generic ZIP package, including nested ELF/PE artifacts."""
+    """Analyze an Android APK, Python Wheel, or generic ZIP package with strict archive safety checks."""
+    active_budget = budget or ArchiveBudget()
     try:
         zf = zipfile.ZipFile(io.BytesIO(data), "r")
     except zipfile.BadZipFile as exc:
@@ -276,23 +326,57 @@ def analyze_apk_or_zip(
 
         for info in infos:
             fname = info.filename
+            unsafe_reason = is_unsafe_archive_path(fname)
+            if unsafe_reason:
+                active_budget.record_event("ARCHIVE-PATH-TRAVERSAL", fname, unsafe_reason)
+                continue
+
+            if is_zip_symlink(info):
+                active_budget.record_event("ARCHIVE-SYMLINK-ENTRY", fname, "ZIP entry is a symbolic link")
+                continue
+
             if fname.endswith("/"):
                 continue
+
+            if not check_zip_member_metadata(info, active_budget):
+                continue
+
             upper = fname.upper()
             if upper.startswith("META-INF/") and upper.endswith((".RSA", ".DSA", ".EC")):
                 has_v1_sig = True
 
-            if info.file_size > MAX_ARCHIVE_SCAN_FILE_BYTES:
-                continue
-
             if fname == "AndroidManifest.xml":
-                manifest_raw = zf.read(info)
-                manifest_meta = parse_android_manifest(manifest_raw)
-                report.permissions = sorted(set(manifest_meta.get("permissions", [])))
+                manifest_raw = read_zip_member_safely(zf, info, active_budget)
+                if manifest_raw is not None:
+                    manifest_meta = parse_android_manifest(manifest_raw)
+                    report.permissions = sorted(set(manifest_meta.get("permissions", [])))
+                    if manifest_meta.get("package") and manifest_meta.get("version_name"):
+                        report.components.append(
+                            ComponentEntry(
+                                name=str(manifest_meta["package"]),
+                                version=str(manifest_meta["version_name"]),
+                                ecosystem="android",
+                                source="APK:AndroidManifest.xml",
+                                confidence=0.95,
+                            )
+                        )
+
+            elif fname.endswith(".dist-info/METADATA"):
+                meta_raw = read_zip_member_safely(zf, info, active_budget)
+                if meta_raw is not None:
+                    root_comp, dep_comps = _parse_wheel_metadata(meta_raw.decode("utf-8", errors="replace"))
+                    if root_comp:
+                        report.components.append(root_comp)
+                    for d in dep_comps:
+                        report.imports.append(ImportEntry(library="pypi", symbol=d.name))
+                        if d.version:
+                            report.components.append(d)
 
             elif re.fullmatch(r"classes\d*\.dex", fname):
                 dex_files.append(fname)
-                dex_bytes = zf.read(info)
+                dex_bytes = read_zip_member_safely(zf, info, active_budget)
+                if dex_bytes is None:
+                    continue
                 report.sections.append(
                     SectionInfo(
                         name=fname,
@@ -319,15 +403,17 @@ def analyze_apk_or_zip(
                 if fname.startswith("lib/") and len(parts) >= 3:
                     native_abis.add(parts[1])
                 if nested_analyzer is not None:
-                    member_bytes = zf.read(info)
-                    report.embedded_artifacts.append(nested_analyzer(member_bytes, fname))
+                    member_bytes = read_zip_member_safely(zf, info, active_budget)
+                    if member_bytes is not None:
+                        report.embedded_artifacts.append(nested_analyzer(member_bytes, fname))
 
             elif not is_apk and fname.endswith((".js", ".py", ".sh", ".json", ".xml", ".txt", ".yml", ".yaml")):
-                member_bytes = zf.read(info)
-                for ind in scan_indicators(member_bytes, context_file=fname):
-                    if ind.key not in seen_ind:
-                        seen_ind.add(ind.key)
-                        report.indicators.append(ind)
+                member_bytes = read_zip_member_safely(zf, info, active_budget)
+                if member_bytes is not None:
+                    for ind in scan_indicators(member_bytes, context_file=fname):
+                        if ind.key not in seen_ind:
+                            seen_ind.add(ind.key)
+                            report.indicators.append(ind)
 
         if is_apk:
             report.architecture = ", ".join(sorted(native_abis)) if native_abis else "dalvik/art (noarch)"
@@ -340,6 +426,7 @@ def analyze_apk_or_zip(
                 "manifest": manifest_meta,
                 "apk_signature_v1": has_v1_sig,
                 "apk_signature_v2_plus": has_v2_sig,
+                "safety_events": active_budget.safety_events,
             }
             report.hardening = HardeningSummary(
                 signed=has_v1_sig or has_v2_sig,
@@ -349,9 +436,10 @@ def analyze_apk_or_zip(
                 ],
             )
         else:
-            report.architecture = "archive"
+            report.architecture = "python/wheel" if report.artifact_type == "whl" else "archive"
             report.format_details = {
                 "file_count": len(names),
                 "file_paths": names[:500],
+                "safety_events": active_budget.safety_events,
             }
     return report

@@ -1,4 +1,4 @@
-"""Core data models for BinScope static analysis, capability findings, and release diffs."""
+"""Core data models for BinScope static analysis, signatures, CVEs, YARA, and diffs."""
 
 from __future__ import annotations
 
@@ -19,6 +19,15 @@ SEVERITY_WEIGHTS: dict[str, int] = {
     "medium": 7,
     "low": 2,
     "info": 0,
+}
+
+SIGNATURE_STATUSES = {
+    "valid",
+    "invalid",
+    "unsigned",
+    "untrusted",
+    "unsupported",
+    "verification_unavailable",
 }
 
 
@@ -42,6 +51,7 @@ class Finding:
     description: str
     recommendation: str = ""
     confidence: str = "observed"
+    confidence_score: float = 0.9
     evidence: list[EvidenceItem] = field(default_factory=list)
 
 
@@ -104,6 +114,57 @@ class HardeningSummary:
 
 
 @dataclass
+class SignatureVerification:
+    """Structured cryptographic signature verification outcome."""
+
+    status: str = "unsigned"  # valid | invalid | unsigned | untrusted | unsupported | verification_unavailable
+    scheme: str = "none"
+    signer: str = ""
+    issuer: str = ""
+    algorithm: str = ""
+    trust_verified: bool = False
+    details: str = ""
+
+
+@dataclass
+class ComponentEntry:
+    """Identified software component with extracted version for vulnerability matching."""
+
+    name: str
+    version: str = ""
+    ecosystem: str = "unknown"
+    source: str = ""
+    confidence: float = 0.8
+
+
+@dataclass
+class VulnerabilityMatch:
+    """Version-verified CVE/advisory match against an identified component."""
+
+    cve_id: str
+    component: str
+    installed_version: str
+    affected_range: str
+    fixed_version: str
+    severity: str
+    confidence: float
+    source: str = "offline_db"
+    summary: str = ""
+
+
+@dataclass
+class YaraMatch:
+    """YARA signature match with rule metadata and bounded match offsets."""
+
+    rule: str
+    namespace: str = "default"
+    tags: list[str] = field(default_factory=list)
+    meta: dict[str, Any] = field(default_factory=dict)
+    confidence: str = "medium"
+    strings: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
 class ArtifactReport:
     """Complete reverse-engineering audit report for a single shipped artifact."""
 
@@ -119,14 +180,19 @@ class ArtifactReport:
     architecture: str = "unknown"
     format_details: dict[str, Any] = field(default_factory=dict)
     hardening: HardeningSummary = field(default_factory=HardeningSummary)
+    signature: SignatureVerification = field(default_factory=SignatureVerification)
     sections: list[SectionInfo] = field(default_factory=list)
     imports: list[ImportEntry] = field(default_factory=list)
     exports: list[str] = field(default_factory=list)
     indicators: list[Indicator] = field(default_factory=list)
     permissions: list[str] = field(default_factory=list)
+    components: list[ComponentEntry] = field(default_factory=list)
+    vulnerabilities: list[VulnerabilityMatch] = field(default_factory=list)
+    yara_matches: list[YaraMatch] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     embedded_artifacts: list[ArtifactReport] = field(default_factory=list)
     rea_references: list[dict[str, Any]] = field(default_factory=list)
+    format_mismatch: dict[str, str] | None = None
     risk_score: int = 0
     warnings: list[str] = field(default_factory=list)
 
@@ -168,13 +234,21 @@ class DiffReport:
     removed_files: list[str] = field(default_factory=list)
     added_findings: list[dict[str, Any]] = field(default_factory=list)
     removed_findings: list[dict[str, Any]] = field(default_factory=list)
+    added_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
+    removed_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
+    signature_change: dict[str, str] | None = None
     embedded_diffs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     def has_regressions(self) -> bool:
-        return bool(self.hardening_regressions) or any(
+        sig_reg = bool(
+            self.signature_change
+            and self.signature_change.get("baseline") == "valid"
+            and self.signature_change.get("target") != "valid"
+        )
+        return bool(self.hardening_regressions) or sig_reg or any(
             SEVERITY_ORDER.get(f.get("severity", "info"), 0) >= SEVERITY_ORDER["high"]
             for f in self.added_findings
         )
