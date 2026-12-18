@@ -1,6 +1,6 @@
 """BinScope — Open-source binary supply-chain, capability, and release-diff auditor."""
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 from binscope.sdk import BinScopeClient
 
