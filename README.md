@@ -1,16 +1,25 @@
 # BinScope
 
-**Open-source binary supply-chain, capability, and release-diff auditor.**
+[![CI](https://github.com/JaswanthCodeHub/binscope/actions/workflows/ci.yml/badge.svg)](https://github.com/JaswanthCodeHub/binscope/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 
-BinScope reverse-engineers compiled and packaged software artifacts directly from their shipped bytes — **without requiring source code or heavy external toolchains** — and produces grounded, offset-linked security findings, behavioral release diffs, SARIF v2.1.0 alerts, Markdown summaries, and interactive offline HTML reports.
+**Open-source binary supply-chain, capability, SBOM, and release-diff auditor.**
+
+BinScope reverse-engineers compiled and packaged software artifacts directly from their shipped bytes — **without requiring source code or heavy external disassemblers** — and produces offset-linked security findings, behavioral release diffs, CycloneDX v1.5 binary SBOMs, SARIF v2.1.0 alerts, Markdown summaries, and interactive offline HTML reports.
 
 ---
 
 ## Why BinScope?
 
-Traditional dependency scanners only inspect manifests like `package.json` or `requirements.txt`. They cannot tell you what is actually inside a compiled `.exe`, `.dll`, Linux `.so`, macOS Mach-O, Electron `.asar` bundle, or Android `.apk` — or what silently changed between `v1.0` and `v1.1`.
-
-BinScope fills that gap with pure-Python binary format parsers, capability detection rules, release-to-release diffing, and an optional integration bridge for deep decompilation workflows (such as [REA / Ghidra / JADX](https://github.com/morluto/rea)).
+| Capability | Source Lockfile Scanners (`npm audit`, `pip-audit`) | Full GUI Disassemblers (Ghidra, IDA, JADX) | **BinScope** |
+|---|---|---|---|
+| Audits compiled `.exe`, `.dll`, `.so`, Mach-O without source | No | Manual | **Automated CLI & CI** |
+| Audits Electron `.asar` & Android `.apk` (Binary AXML + nested `.so`) | Partial | Manual | **Built-in** |
+| Catches silent capability & hardening regressions (`v1` vs `v2` diff) | No | Manual | **`binscope diff`** |
+| Extracts binary-verified CycloneDX v1.5 SBOM | Manifest-only | No | **`binscope sbom`** |
+| Emits GitHub Code Scanning SARIF & self-contained HTML reports | Sometimes | No | **Built-in** |
+| Bridges into deep decompilation sessions (REA / Ghidra / JADX) | No | Native | **`--rea-bundle` / `--rea-plan`** |
 
 ---
 
@@ -18,59 +27,74 @@ BinScope fills that gap with pure-Python binary format parsers, capability detec
 
 | Format | What BinScope Reverse-Engineers |
 |---|---|
-| **Windows PE / COFF** (`.exe`, `.dll`, `.sys`) | PE32/PE32+ headers, ASLR / DEP(NX) / CFG mitigation flags, section flags & Shannon entropy, Import/Export tables (via RVA translation), CodeView `RSDS` PDB paths, .NET CLR metadata (`BSJB`), Authenticode presence & boundary filtering |
+| **Windows PE / COFF** (`.exe`, `.dll`, `.sys`) | PE32/PE32+ headers, ASLR / DEP(NX) / CFG mitigation flags, section permissions & Shannon entropy, RVA-resolved Import & Export tables, CodeView `RSDS` PDB paths, `.NET` `BSJB` metadata, Authenticode presence & boundary filtering |
 | **Linux / Android ELF** (ELF32/ELF64, `.so`) | Program & section headers, PIE, `PT_GNU_STACK` NX, Partial/Full RELRO, stack canaries (`__stack_chk_fail`), `FORTIFY_SOURCE` (`*_chk`), `DT_NEEDED`, insecure `RPATH`/`RUNPATH`, RWX segments, `.dynsym` imports/exports |
 | **macOS Mach-O** (Thin & Universal Fat) | Architecture slices, `MH_PIE`, `MH_NO_HEAP_EXECUTION`, `LC_LOAD_DYLIB`, `LC_RPATH`, `LC_CODE_SIGNATURE`, FairPlay encryption flags |
-| **Electron ASAR** (`.asar`) | Chromium Pickle binary header parsing, `package.json` dependency & entrypoint extraction, Electron security anti-patterns (`nodeIntegration`, `contextIsolation: false`, `webSecurity: false`, `child_process`, `eval`), recursive inspection of embedded `.node`/`.dll`/`.so` native addons |
-| **Android APK** (`.apk`) | Pure-Python Binary XML (`AXML`) `AndroidManifest.xml` parser (package, permissions, `debuggable`, `usesCleartextTraffic`, `allowBackup`, exported components), v1/v2+ signature checks, `classes*.dex` API indicators, recursive ELF `.so` auditing |
+| **Electron ASAR** (`.asar`) | Chromium Pickle binary headers, `package.json` dependencies & entrypoints, Electron security anti-patterns (`nodeIntegration`, `contextIsolation: false`, `webSecurity: false`, `child_process`, `eval`), recursive inspection of embedded `.node`/`.dll`/`.so` addons |
+| **Android APK** (`.apk`) | Pure-Python Binary XML (`AXML`) `AndroidManifest.xml` parser (package, permissions, `debuggable`, `usesCleartextTraffic`, `allowBackup`, exported components), v1/v2+ signatures, `classes*.dex` API markers, recursive ELF `.so` auditing |
+
+---
+
+## Example Output (`python312.dll`)
+
+```text
+========================================================================
+BinScope v0.1.0 - Artifact Audit Report
+========================================================================
+Target      : python312.dll
+Type / Arch : PE / x86_64
+Size        : 6,945,272 bytes (entropy: 6.13 bits/byte)
+SHA-256     : 9a0e3435aaa680d868150f87ab3e388ad2eebc22f87e036155c7b4eda8cd2120
+Symbols     : 361 imports (19 libs) | 1706 exports
+Risk Score  : 18/100 (max severity: MEDIUM)
+
+Hardening Posture:
+  ASLR: ENABLED | DEP/NX: ENABLED | PIE: ENABLED | RELRO: N/A
+  Canary: N/A | CFG: DISABLED | Signed: ENABLED
+  Debug PDB   : D:\a\1\b\bin\amd64\python312.pdb
+```
 
 ---
 
 ## Quick Start
 
-### Installation
+### Install from Source
 
 ```bash
+git clone https://github.com/JaswanthCodeHub/binscope.git
+cd binscope
 pip install -e .
 ```
 
-Or run directly from the repository root without installing:
+### Run via Docker
 
 ```bash
-PYTHONPATH=src python -m binscope --help
+docker build -t binscope .
+docker run --rm -v "${PWD}:/work" binscope scan /work/app.apk --format html -o /work/report.html
 ```
 
-### Audit a Single Artifact
+### Core Commands
 
 ```bash
-# Terminal summary
+# 1. Audit a single binary or package
 binscope scan path/to/app.exe
-
-# Export SARIF v2.1.0 for GitHub Code Scanning
 binscope scan path/to/app.apk --format sarif --output report.sarif --fail-on high
-
-# Generate a self-contained interactive HTML report
 binscope scan path/to/app.asar --format html --output report.html
-```
 
-### Compare Two Releases (`diff`)
+# 2. Recursively audit an entire build/release folder
+binscope scan-dir ./dist --format markdown --output release-audit.md --fail-on high
 
-Catch binary hardening regressions, newly embedded domains/IPs, new native imports, or newly added Android permissions between releases:
-
-```bash
+# 3. Compare two releases for regressions, new URLs, new imports, or new permissions
 binscope diff release-v1.0.apk release-v1.1.apk --format markdown --fail-on-regression
-```
 
-### Custom YAML Rules & Deep RE Integration
+# 4. Generate a binary-verified CycloneDX v1.5 SBOM
+binscope sbom path/to/app.exe --output bom.cdx.json
 
-```bash
-# Apply custom YAML capability/IOC rules
+# 5. Apply custom YAML rules & link REA (reverse-engineer-anything) evidence bundles
 binscope scan vendor.dll --rules examples/custom_rules.yml
-
-# Link an exported REA (reverse-engineer-anything) JSON evidence bundle
 binscope scan target.exe --rea-bundle evidence.json --rea-plan next_steps.json
 
-# List built-in capability rules
+# 6. List built-in capability rules
 binscope rules
 ```
 
@@ -78,11 +102,11 @@ binscope rules
 
 ## GitHub Actions Integration
 
-Drop BinScope into your release pipeline using the included `action.yml`:
+Drop BinScope into your release workflow using the included `action.yml`:
 
 ```yaml
 - name: Audit Release Binary
-  uses: ./
+  uses: JaswanthCodeHub/binscope@main
   with:
     mode: scan
     target: dist/my-app.exe
@@ -91,34 +115,15 @@ Drop BinScope into your release pipeline using the included `action.yml`:
     fail-on: high
 ```
 
-Or run in `diff` mode against your previous release artifact with `fail-on-regression: "true"`.
-
 ---
 
-## Development & Tests
+## Tests & Contributing
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
----
-
-## Project Structure
-
-```text
-binscope/
-├── action.yml                        # Reusable GitHub Action
-├── examples/custom_rules.yml         # Custom YAML rule template
-├── src/binscope/
-│   ├── analyzers/                    # PE, ELF, Mach-O, ASAR, APK/AXML & IOC scanners
-│   ├── integrations/rea.py           # REA evidence bundle bridge & follow-up planner
-│   ├── reporters/                    # Terminal, Markdown, SARIF v2.1.0, HTML5 reporters
-│   ├── rules/capabilities.py         # Built-in hardening, capability & YAML rule engine
-│   ├── diff.py                       # Release-to-release behavioral diff engine
-│   ├── engine.py                     # Recursive analysis orchestrator
-│   └── cli.py                        # CLI entry point & CI exit gates
-└── tests/                            # Spec-compliant binary fixture builders & test suite
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for guidelines and responsible disclosure.
 
 ## License
 

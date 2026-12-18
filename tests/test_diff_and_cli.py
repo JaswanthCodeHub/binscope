@@ -119,6 +119,35 @@ class DiffAndCliTests(unittest.TestCase):
             # Scan markdown validates cleanly
             self.assertIn("BinScope Audit", render_scan_markdown(analyze_bytes(v1_path.read_bytes(), "v1.exe")))
 
+    def test_scan_dir_and_cyclonedx_sbom_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            dist_dir = tmp_dir / "dist"
+            dist_dir.mkdir()
+            exe_path = dist_dir / "app.exe"
+            so_path = dist_dir / "libhelper.so"
+            (dist_dir / "notes.txt").write_text("ignored text file", encoding="utf-8")
+
+            exe_path.write_bytes(build_pe64_fixture(aslr=True, dep=True, cfg=True, signed=True))
+            so_path.write_bytes(build_elf64_fixture(pie=True, nx_stack=True, relro="full", canary=True))
+
+            dir_json = tmp_dir / "dir_report.json"
+            rc_dir = cli_main(["scan-dir", str(dist_dir), "--format", "json", "-o", str(dir_json)])
+            self.assertEqual(rc_dir, 0)
+            dir_items = json.loads(dir_json.read_text(encoding="utf-8"))
+            self.assertEqual(len(dir_items), 2)
+            self.assertEqual({item["target_name"] for item in dir_items}, {"app.exe", "libhelper.so"})
+
+            sbom_path = tmp_dir / "bom.cdx.json"
+            rc_sbom = cli_main(["sbom", str(exe_path), "-o", str(sbom_path)])
+            self.assertEqual(rc_sbom, 0)
+            sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
+            self.assertEqual(sbom["bomFormat"], "CycloneDX")
+            self.assertEqual(sbom["specVersion"], "1.5")
+            comp_names = {c["name"] for c in sbom["components"]}
+            self.assertIn("KERNEL32.dll", comp_names)
+            self.assertIn("WS2_32.dll", comp_names)
+
 
 if __name__ == "__main__":
     unittest.main()

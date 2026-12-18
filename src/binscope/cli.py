@@ -10,12 +10,13 @@ from typing import Sequence
 
 from binscope import __version__
 from binscope.diff import diff_reports
-from binscope.engine import analyze_file
+from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
 from binscope.models import SEVERITY_ORDER
 from binscope.reporters.html_report import render_diff_html, render_scan_html
 from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
 from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
+from binscope.reporters.sbom import render_cyclonedx_sbom
 from binscope.reporters.terminal import render_diff_terminal, render_scan_terminal
 from binscope.rules.capabilities import IMPORT_CAPABILITY_RULES
 
@@ -101,6 +102,55 @@ def _cmd_rules(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_scan_dir(args: argparse.Namespace) -> int:
+    reports = scan_directory(args.directory, rules_path=args.rules, max_files=args.max_files)
+    if args.format == "json":
+        rendered = json.dumps([r.to_dict() for r in reports], indent=2)
+    elif args.format == "markdown":
+        lines = [
+            f"# BinScope Release Directory Audit (`{Path(args.directory).name}`)",
+            "",
+            f"Scanned **{len(reports)}** artifact(s).",
+            "",
+            "| Artifact | Type | Arch | Risk Score | Max Severity | Findings |",
+            "|---|---|---|---|---|---|",
+        ]
+        for r in reports:
+            lines.append(
+                f"| `{r.target_name}` | `{r.artifact_type.upper()}` | `{r.architecture}` | "
+                f"**{r.risk_score}/100** | `{r.max_severity().upper()}` | {len(r.findings)} |"
+            )
+        rendered = "\n".join(lines) + "\n"
+    else:
+        lines = [
+            "=" * 72,
+            f"BinScope Directory Audit: {args.directory} ({len(reports)} artifact(s))",
+            "=" * 72,
+        ]
+        for r in reports:
+            lines.append(
+                f"  - {r.target_name:<34} [{r.artifact_type.upper():<5} / {r.architecture:<7}] "
+                f"risk={r.risk_score:>3}/100  max={r.max_severity().upper():<8}  findings={len(r.findings)}"
+            )
+        if not reports:
+            lines.append("  No supported binary or package artifacts found.")
+        lines.append("=" * 72)
+        rendered = "\n".join(lines)
+
+    _write_or_print(rendered, args.output)
+    all_sevs = [f.severity for r in reports for f in r.findings]
+    if _exceeds_threshold(all_sevs, args.fail_on):
+        return 2
+    return 0
+
+
+def _cmd_sbom(args: argparse.Namespace) -> int:
+    report = analyze_file(args.target, rules_path=args.rules)
+    rendered = render_cyclonedx_sbom(report)
+    _write_or_print(rendered, args.output)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="binscope",
@@ -155,6 +205,31 @@ def build_parser() -> argparse.ArgumentParser:
 
     rules_p = sub.add_parser("rules", help="List built-in capability detection rules")
     rules_p.set_defaults(func=_cmd_rules)
+
+    dir_p = sub.add_parser("scan-dir", help="Recursively audit all binary/package artifacts in a release folder")
+    dir_p.add_argument("directory", help="Directory containing binaries or release artifacts")
+    dir_p.add_argument(
+        "-f",
+        "--format",
+        choices=["terminal", "json", "markdown"],
+        default="terminal",
+        help="Output report format",
+    )
+    dir_p.add_argument("-o", "--output", help="Write report output to file instead of stdout")
+    dir_p.add_argument("--rules", help="Path to custom YAML detection rules")
+    dir_p.add_argument("--max-files", type=int, default=200, help="Maximum artifacts to audit")
+    dir_p.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low"],
+        help="Exit with code 2 if any artifact finding meets or exceeds severity threshold",
+    )
+    dir_p.set_defaults(func=_cmd_scan_dir)
+
+    sbom_p = sub.add_parser("sbom", help="Export a CycloneDX v1.5 SBOM from reverse-engineered binary evidence")
+    sbom_p.add_argument("target", help="Path to PE, ELF, Mach-O, ASAR, or APK artifact")
+    sbom_p.add_argument("-o", "--output", help="Write CycloneDX JSON to file instead of stdout")
+    sbom_p.add_argument("--rules", help="Path to custom YAML detection rules")
+    sbom_p.set_defaults(func=_cmd_sbom)
 
     return parser
 

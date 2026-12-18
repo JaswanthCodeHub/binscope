@@ -19,6 +19,46 @@ from binscope.utils import compute_hashes, detect_artifact_type, shannon_entropy
 
 SCHEMA_VERSION = "1.0.0"
 MAX_NESTED_DEPTH = 2
+SUPPORTED_EXTENSIONS = {".exe", ".dll", ".sys", ".so", ".elf", ".dylib", ".node", ".asar", ".apk", ".zip"}
+
+
+def scan_directory(
+    dir_path: str | Path,
+    rules_path: str | Path | None = None,
+    max_files: int = 200,
+) -> list[ArtifactReport]:
+    """Recursively audit binary and package artifacts inside a directory."""
+    root = Path(dir_path)
+    if not root.is_dir():
+        raise NotADirectoryError(f"Directory not found: {root}")
+
+    custom_rules = load_custom_rules(rules_path) if rules_path else None
+    reports: list[ArtifactReport] = []
+
+    for candidate in sorted(root.rglob("*")):
+        if not candidate.is_file():
+            continue
+        suffix = candidate.suffix.lower()
+        # Inspect known binary extensions or extensionless ELF/Mach-O executables
+        if suffix not in SUPPORTED_EXTENSIONS and suffix != "":
+            continue
+        try:
+            data = load_binary_file(candidate)
+        except OSError:
+            continue
+        if suffix == "" and detect_artifact_type(candidate, data) == "unknown":
+            continue
+        rel_name = str(candidate.relative_to(root)).replace("\\", "/")
+        rep = analyze_bytes(
+            data,
+            target_name=rel_name,
+            target_path=str(candidate.resolve()),
+            custom_rules=custom_rules,
+        )
+        reports.append(rep)
+        if len(reports) >= max_files:
+            break
+    return reports
 
 
 def analyze_bytes(
