@@ -184,8 +184,10 @@ def evaluate_policy(
     report: ArtifactReport,
     policy: dict[str, Any],
     diff: DiffReport | None = None,
+    *,
+    db_status: dict[str, Any] | None = None,
 ) -> PolicyVerdict:
-    """Evaluate an ArtifactReport (and optional DiffReport) against declarative policy rules."""
+    """Evaluate an ArtifactReport (and optional DiffReport / VulnDB status) against declarative policy rules."""
     violations: list[str] = []
     warnings: list[str] = []
 
@@ -203,10 +205,62 @@ def evaluate_policy(
         if f.rule_id in blocked_caps:
             violations.append(f"Prohibited capability '{f.rule_id}' detected")
 
+    blocked_purls = [str(p).strip().lower() for p in (policy.get("blocked_purls") or []) if str(p).strip()]
+    if blocked_purls:
+        for comp in report.components:
+            target_str = (comp.purl or f"{comp.ecosystem}:{comp.name}").lower()
+            if any(fnmatch.fnmatch(target_str, pat) or pat in target_str for pat in blocked_purls):
+                violations.append(f"Prohibited dependency matched policy: {comp.purl or comp.name}")
+
     if policy.get("block_critical_cves", False):
-        crit_cves = [v for v in report.vulnerabilities if v.severity == "critical"]
-        for v in crit_cves:
-            violations.append(f"Critical CVE {v.cve_id} in {v.component}@{v.installed_version}")
+        for v in report.vulnerabilities:
+            if v.severity == "critical":
+                violations.append(f"Critical CVE {v.cve_id} in {v.component}@{v.installed_version}")
+
+    if policy.get("block_high_cves", False):
+        for v in report.vulnerabilities:
+            if v.severity in {"critical", "high"}:
+                violations.append(f"High/Critical CVE {v.cve_id} in {v.component}@{v.installed_version}")
+
+    if policy.get("block_kev_cves", False):
+        for v in report.vulnerabilities:
+            if getattr(v, "kev", False):
+                violations.append(f"CISA KEV exploited CVE {v.cve_id} in {v.component}@{v.installed_version}")
+
+    if policy.get("block_incomplete_scans", False):
+        if report.format_details.get("incomplete") or any(
+            getattr(f, "risk_category", "") == "incomplete_analysis" for f in report.findings
+        ):
+            violations.append("Incomplete analysis blocked by policy 'block_incomplete_scans'")
+
+    req_harden = [str(h).strip().lower() for h in (policy.get("require_hardening") or [])]
+    for hflag in req_harden:
+        val = getattr(report.hardening, hflag, None)
+        if val is False:
+            violations.append(f"Required hardening control disabled: {hflag}")
+
+    if policy.get("require_sbom", False) and not report.components:
+        msg = f"Artifact '{report.target_name}' produced zero SBOM package components"
+        if policy.get("require_sbom_strict", False):
+            violations.append(msg)
+        else:
+            warnings.append(msg)
+
+    fresh_days = policy.get("require_fresh_db_days")
+    if isinstance(fresh_days, int) and fresh_days > 0:
+        updated_raw = str((db_status or {}).get("updated_at") or "").strip()
+        if not updated_raw:
+            warnings.append("Policy recommends fresh vulnerability DB, but updated_at metadata was unavailable")
+        else:
+            try:
+                upd_dt = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
+                if upd_dt.tzinfo is None:
+                    upd_dt = upd_dt.replace(tzinfo=timezone.utc)
+                age_days = (datetime.now(timezone.utc) - upd_dt).days
+                if age_days > fresh_days:
+                    violations.append(f"Vulnerability DB age ({age_days} days) exceeds limit ({fresh_days} days)")
+            except ValueError:
+                warnings.append("Invalid vulnerability DB updated_at timestamp")
 
     if policy.get("require_valid_signature", False) and report.signature.status != "valid":
         violations.append(f"Policy requires valid signature, got '{report.signature.status}' ({report.signature.scheme})")
@@ -218,6 +272,13 @@ def evaluate_policy(
             f"Release regression detected ({len(diff.hardening_regressions)} hardening regression(s), "
             f"{len(diff.added_findings)} new finding(s))"
         )
+
+    if diff is not None and policy.get("block_new_secrets", False):
+        for ind in diff.added_indicators:
+            cat = str(ind.get("category", "")).lower()
+            key = str(ind.get("key", "")).lower()
+            if "secret" in cat or "token" in key or "secret" in key:
+                violations.append(f"Newly introduced secret indicator in release delta: {ind.get('key')}")
 
     if diff is not None and policy.get("warn_new_high_risk_indicators", False) and diff.added_indicators:
         warnings.append(f"{len(diff.added_indicators)} new network/IOC indicator(s) introduced in target release")

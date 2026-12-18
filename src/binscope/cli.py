@@ -19,7 +19,9 @@ from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
 from binscope.intelligence import evaluate_policy, explain_report, load_policy
 from binscope.models import SEVERITY_ORDER
+from binscope.mcp_server import ReadOnlyMCPServer
 from binscope.perf import get_resource_profile
+from binscope.plugins import PluginManager
 from binscope.release import _combined_sarif, build_release_bundle
 from binscope.reporters.csv_report import render_dir_csv, render_scan_csv
 from binscope.reporters.html_report import render_diff_html, render_scan_html
@@ -71,6 +73,12 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         suppressions_path=args.suppressions,
     )
+
+    if getattr(args, "use_plugins", False):
+        pm = PluginManager(plugins_dir=getattr(args, "plugins_dir", None))
+        plugin_runs = pm.execute_rule_plugins(report)
+        if plugin_runs:
+            report.format_details["plugin_executions"] = plugin_runs
 
     if args.explain:
         report.format_details["explanation"] = explain_report(report)
@@ -336,6 +344,42 @@ def _cmd_update_db(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_plugin(args: argparse.Namespace) -> int:
+    pm = PluginManager(plugins_dir=getattr(args, "plugins_dir", None))
+    action = args.plugin_action
+    if action == "list":
+        items = [p.to_dict() for p in pm.list_plugins()]
+        print(json.dumps({"plugins": items}, indent=2))
+        return 0
+    if action == "install":
+        res = pm.install_local(args.target)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0 if res.valid else 3
+    if action == "validate":
+        res = pm.validate_plugin(args.plugin_id)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0 if res.valid else 3
+    if action == "enable":
+        res = pm.enable_plugin(args.plugin_id)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0
+    if action == "disable":
+        res = pm.disable_plugin(args.plugin_id)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0
+    if action == "remove":
+        ok = pm.remove_plugin(args.plugin_id)
+        print(json.dumps({"removed": ok, "plugin_id": args.plugin_id}, indent=2))
+        return 0 if ok else 1
+    return 1
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:  # pragma: no cover - interactive stdio loop
+    srv = ReadOnlyMCPServer(args.workspace_root)
+    srv.serve_stdio()
+    return 0
+
+
 def _cmd_desktop(args: argparse.Namespace) -> int:  # pragma: no cover - interactive desktop GUI
     if args.install_shortcut:
         p = create_desktop_shortcut()
@@ -423,6 +467,8 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--suppressions", help="Path to YAML/JSON suppressions file (requires reason and expires)")
     scan_p.add_argument("--policy", help="Path to declarative .binscope-policy.yml gate file")
     scan_p.add_argument("--explain", action="store_true", help="Attach deterministic offline security explanation")
+    scan_p.add_argument("--use-plugins", action="store_true", help="Run enabled SHA-256 verified rule plugins on the report")
+    scan_p.add_argument("--plugins-dir", help="Custom plugin installation directory")
     scan_p.add_argument("--rea-bundle", help="Path to exported REA JSON evidence bundle")
     scan_p.add_argument("--rea-plan", help="Write a Ghidra/JADX/REA follow-up checklist JSON")
     scan_p.add_argument(
@@ -583,6 +629,26 @@ def build_parser() -> argparse.ArgumentParser:
     ai_p.add_argument("--preview", action="store_true", help="Show sanitized payload that would be transmitted to Groq and exit")
     ai_p.add_argument("-f", "--format", choices=["terminal", "json"], default="terminal")
     ai_p.set_defaults(func=_cmd_ai)
+
+    plg_p = sub.add_parser("plugin", help="Manage SHA-256 verified, Groq-policy compliant BinScope plugins")
+    plg_p.add_argument("--plugins-dir", help="Custom plugin installation directory")
+    plg_sub = plg_p.add_subparsers(dest="plugin_action", required=True)
+    plg_sub.add_parser("list", help="List installed plugins and verification status")
+    pi = plg_sub.add_parser("install", help="Install a local plugin directory in disabled state")
+    pi.add_argument("target", help="Path to plugin directory containing manifest.json")
+    pv = plg_sub.add_parser("validate", help="Validate manifest, entrypoint path, SHA-256, and Groq AI policy")
+    pv.add_argument("plugin_id")
+    pe = plg_sub.add_parser("enable", help="Validate and enable an installed plugin")
+    pe.add_argument("plugin_id")
+    pd = plg_sub.add_parser("disable", help="Disable an installed plugin")
+    pd.add_argument("plugin_id")
+    pr = plg_sub.add_parser("remove", help="Remove an installed plugin")
+    pr.add_argument("plugin_id")
+    plg_p.set_defaults(func=_cmd_plugin)
+
+    mcp_p = sub.add_parser("mcp", help="Run read-only workspace-scoped MCP stdio JSON-RPC 2.0 server")
+    mcp_p.add_argument("--workspace-root", default=".", help="Workspace directory boundary for read-only MCP tools")
+    mcp_p.set_defaults(func=_cmd_mcp)
 
     return parser
 

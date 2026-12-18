@@ -34,6 +34,11 @@ When binding a non-loopback `--host`, pass `Authorization: Bearer <token>` on al
 | `/api/vulndb/status` | `GET` | Returns local vulnerability database status, source provenance, and advisory count |
 | `/api/vulndb/update` | `POST` | Runs opt-in OSV/CISA-KEV/EPSS/offline bundle update |
 | `/api/vulndb/rollback` | `POST` | Rolls back the local vulnerability database to the previous snapshot |
+| `/api/trends` | `GET` | Returns chronological release risk/finding trend series (`?target=<name>`) |
+| `/api/plugins` | `GET` | Lists installed plugins, SHA-256 verification status, and enabled/disabled state |
+| `/api/plugins/install` | `POST` | Installs a local plugin into disabled quarantine (`{"path": "..."}` when local paths enabled) |
+| `/api/plugins/enable` | `POST` | Validates SHA-256 + manifest + Groq-only policy and enables a plugin |
+| `/api/plugins/disable` | `POST` | Disables an installed plugin |
 | `/api/yara/validate` | `POST` | Validates YARA source `{"source": "..."}` |
 | `/api/settings` | `GET`/`POST` | Reads or updates `retention_days`, `theme`, `default_profile`, `ai_external_opt_in`, `groq_selected_model` |
 | `/api/retention/purge` | `POST` | Deletes reports older than configured `retention_days` |

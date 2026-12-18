@@ -1,0 +1,13 @@
+{
+  "id": "sample-banner-rule",
+  "name": "Sample PDB Path Exposure Rule",
+  "version": "1.0.0",
+  "binscope_min_version": "1.4.0",
+  "kind": "rule",
+  "entrypoint": "plugin.py",
+  "sha256": "32e3584add65625e1cd68b10ac1c5cd4ac1bd008e457aa7e7736d20ce64e232b",
+  "permissions": [
+    "emit_finding"
+  ],
+  "description": "Flags local workstation paths embedded inside PE PDB debug metadata."
+}

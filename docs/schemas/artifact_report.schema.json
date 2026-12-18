@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BinScope ArtifactReport",
+  "type": "object",
+  "required": ["schema_version", "target_name", "artifact_type", "architecture", "file_size", "sha256", "risk_score", "findings", "signature", "components", "vulnerabilities"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "tool_version": { "type": "string" },
+    "target_name": { "type": "string" },
+    "artifact_type": { "type": "string" },
+    "architecture": { "type": "string" },
+    "file_size": { "type": "integer", "minimum": 0 },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "sha512": { "type": "string" },
+    "overall_entropy": { "type": "number", "minimum": 0.0, "maximum": 8.0 },
+    "risk_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "findings": { "type": "array" },
+    "components": { "type": "array" },
+    "vulnerabilities": { "type": "array" },
+    "signature": {
+      "type": "object",
+      "required": ["status", "scheme", "trust_verified"],
+      "properties": {
+        "status": { "type": "string" },
+        "scheme": { "type": "string" },
+        "trust_verified": { "type": "boolean" }
+      }
+    }
+  }
+}

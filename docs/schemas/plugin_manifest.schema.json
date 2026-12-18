@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BinScope Plugin Manifest",
+  "type": "object",
+  "required": ["id", "name", "version", "binscope_min_version", "kind", "entrypoint", "sha256", "permissions"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$" },
+    "name": { "type": "string" },
+    "version": { "type": "string" },
+    "binscope_min_version": { "type": "string" },
+    "kind": { "type": "string", "enum": ["parser", "rule", "reporter", "vuln_provider", "policy_evaluator", "verifier", "dashboard_widget"] },
+    "entrypoint": { "type": "string" },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "permissions": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["read_artifact_bytes", "emit_finding", "emit_component", "render_report", "read_advisory_bundle"] }
+    }
+  }
+}

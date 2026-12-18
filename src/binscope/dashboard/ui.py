@@ -368,14 +368,20 @@ block_on_regression: true</textarea>
     <!-- 16. Plugin Manager -->
     <section id="page-plugins" class="page">
       <div class="card">
-        <h3>Plugin Architecture & Core Modules</h3>
-        <p style="color:var(--muted);">Third-party plugin loading with manifest integrity & sandbox validation is scheduled for v1.4.0. Installed built-in security engines currently active:</p>
+        <div class="row" style="justify-content:space-between;">
+          <h3>Plugin Manager & Core Modules</h3>
+          <button class="btn-sec" id="reloadPluginsBtn" type="button">Refresh Plugins</button>
+        </div>
+        <p style="color:var(--muted);">Third-party plugins are disabled by default, SHA-256 checksum verified before execution, permission-scoped, and strictly barred from adding non-Groq AI providers. Isolation is an in-process opt-in boundary (only enable audited plugins).</p>
+        <div id="userPluginsBox" style="margin-bottom:14px;">Loading installed plugins...</div>
+        <h4>Core Security Engines</h4>
         <table>
           <thead><tr><th>Module</th><th>Role</th><th>Execution Policy</th><th>Status</th></tr></thead>
           <tbody>
             <tr><td><code>binscope.analyzers</code></td><td>PE, ELF, Mach-O, APK/AAB/DEX, ASAR, JAR, WASM, TAR/DEB/OCI</td><td>Static buffer only (no execution)</td><td><span class="badge sev-low">Active</span></td></tr>
             <tr><td><code>binscope.verify</code></td><td>Authenticode, codesign, APK v1/v2, Sigstore, SHA256SUMS</td><td>Offline cryptographic verification</td><td><span class="badge sev-low">Active</span></td></tr>
             <tr><td><code>binscope.ai.groq</code></td><td>Groq-Only AI Router + Offline Explanation Engine</td><td>Strict Groq-Only / Explicit Opt-In</td><td><span class="badge sev-low">Active</span></td></tr>
+            <tr><td><code>binscope.mcp_server</code></td><td>Read-only stdio JSON-RPC 2.0 MCP Server</td><td>Workspace-scoped static queries</td><td><span class="badge sev-low">Active</span></td></tr>
           </tbody>
         </table>
       </div>
@@ -499,6 +505,7 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     showPage(btn.dataset.page, btn.textContent);
     if (btn.dataset.page === "diagnostics") loadDiagnostics();
     if (btn.dataset.page === "database") loadVulnDbStatus();
+    if (btn.dataset.page === "plugins") loadPlugins();
     if (btn.dataset.page === "ai-assistant") refreshAiStatus();
   });
 });
@@ -1150,6 +1157,31 @@ el("refreshGroqModelsBtn").addEventListener("click", async () => {
     await refreshAiStatus();
   } catch (err) { setTextSafe(el("groqCatalogBox"), "Catalog Error: " + err.message); }
 });
+
+async function loadPlugins() {
+  const box = el("userPluginsBox"); box.replaceChildren();
+  const res = await api("/api/plugins");
+  const list = res.plugins || [];
+  if (!list.length) { box.appendChild(makeEl("p", "No third-party plugins installed in ~/.binscope/plugins/. Use `binscope plugin install <dir>` to stage a plugin in disabled quarantine.")); return; }
+  const tbl = makeEl("table");
+  tbl.innerHTML = "<thead><tr><th>Plugin ID</th><th>Kind</th><th>Version</th><th>SHA-256</th><th>State</th><th>Action</th></tr></thead>";
+  const tb = makeEl("tbody");
+  list.forEach((p) => {
+    const tr = makeEl("tr");
+    const actTd = makeEl("td");
+    const btn = makeEl("button", p.enabled ? "Disable" : "Enable", p.enabled ? "btn-danger" : "btn-sec");
+    btn.addEventListener("click", async () => {
+      await api(p.enabled ? "/api/plugins/disable" : "/api/plugins/enable", { method: "POST", body: JSON.stringify({ plugin_id: p.plugin_id }) });
+      await loadPlugins();
+    });
+    actTd.appendChild(btn);
+    tr.append(makeEl("td", p.plugin_id), makeEl("td", p.kind), makeEl("td", p.version), makeEl("td", p.sha256_verified ? "Verified" : "INVALID"), makeEl("td", p.enabled ? "Enabled" : "Disabled"), actTd);
+    tb.appendChild(tr);
+  });
+  tbl.appendChild(tb);
+  box.appendChild(tbl);
+}
+el("reloadPluginsBtn").addEventListener("click", loadPlugins);
 
 async function loadDiagnostics() {
   setTextSafe(el("diagnosticsBox"), JSON.stringify(await api("/api/diagnostics"), null, 2));

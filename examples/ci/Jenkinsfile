@@ -1,0 +1,25 @@
+pipeline {
+  agent any
+
+  stages {
+    stage('Install BinScope') {
+      steps {
+        sh 'python3 -m pip install --upgrade binscope || python3 -m pip install -e .'
+      }
+    }
+    stage('Audit Release Artifacts') {
+      steps {
+        sh '''
+          binscope scan dist/ --format sarif --output release-audit.sarif --fail-on critical
+          binscope verify dist/app.bin --require-valid || true
+        '''
+      }
+    }
+  }
+
+  post {
+    always {
+      archiveArtifacts artifacts: 'release-audit.sarif', allowEmptyArchive: true
+    }
+  }
+}

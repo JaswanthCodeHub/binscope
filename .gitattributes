@@ -1,0 +1,2 @@
+# Keep sample plugin files byte-identical across Windows/Linux/macOS for SHA-256 manifest checks
+examples/plugins/** text eol=lf
