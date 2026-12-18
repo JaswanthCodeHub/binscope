@@ -29,6 +29,7 @@ from binscope.reporters.terminal import render_diff_terminal, render_scan_termin
 from binscope.rules.capabilities import IMPORT_CAPABILITY_RULES
 from binscope.utils import detect_artifact_type
 from binscope.verify import verify_artifact_signature
+from binscope.vuln.updater import get_vuln_db_status, rollback_vuln_db, update_vuln_db
 
 
 def _write_or_print(text: str, output_path: str | None) -> None:
@@ -312,6 +313,27 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_update_db(args: argparse.Namespace) -> int:
+    if args.status:
+        info = get_vuln_db_status(db_dir=args.db_dir)
+    elif args.rollback:
+        info = rollback_vuln_db(db_dir=args.db_dir)
+    else:
+        info = update_vuln_db(
+            source_files=args.source_file,
+            osv_ecosystems=args.osv_ecosystem,
+            include_kev=args.include_kev,
+            epss_cves=args.epss_cve,
+            db_dir=args.db_dir,
+        )
+    if args.format == "json":
+        print(json.dumps(info, indent=2))
+    else:
+        for k, v in info.items():
+            print(f"{k:<20}: {v}")
+    return 0
+
+
 def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - interactive server loop
     import webbrowser
 
@@ -480,6 +502,17 @@ def build_parser() -> argparse.ArgumentParser:
     cache_p = sub.add_parser("clear-cache", help="Clear cached scan results")
     cache_p.add_argument("--cache-dir", help="Custom cache directory")
     cache_p.set_defaults(func=lambda a: (print(f"Cleared {ScanCache(cache_dir=a.cache_dir).clear()} cached report(s).") or 0))
+
+    udb_p = sub.add_parser("update-db", help="Update, inspect, or roll back offline vulnerability advisory database")
+    udb_p.add_argument("--source-file", action="append", help="Local JSON advisory bundle to merge (repeatable)")
+    udb_p.add_argument("--osv-ecosystem", action="append", help="Opt-in OSV ecosystem zip feed (e.g. PyPI, npm, Maven)")
+    udb_p.add_argument("--include-kev", action="store_true", help="Opt-in fetch of CISA Known Exploited Vulnerabilities")
+    udb_p.add_argument("--epss-cve", action="append", help="Opt-in EPSS score lookup for specific CVE ID(s)")
+    udb_p.add_argument("--status", action="store_true", help="Show active DB checksum, freshness, and advisory counts")
+    udb_p.add_argument("--rollback", action="store_true", help="Roll back to previous_db.json snapshot")
+    udb_p.add_argument("--db-dir", help="Custom vulnerability DB directory")
+    udb_p.add_argument("-f", "--format", choices=["terminal", "json"], default="terminal")
+    udb_p.set_defaults(func=_cmd_update_db)
 
     dash_p = sub.add_parser("dashboard", help="Launch local-first web security dashboard (127.0.0.1 by default)")
     dash_p.add_argument("--host", default="127.0.0.1", help="Bind address (non-loopback enforces bearer token auth)")

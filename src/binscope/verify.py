@@ -184,8 +184,12 @@ def _windows_wintrust_verify(file_path: str | Path) -> tuple[str, str]:
             return "valid", "WinVerifyTrust offline trust chain verified"
         if rc_u in {0x80096010, 0x800B0004}:
             return "invalid", f"WinVerifyTrust reported bad digest or corrupt signature (0x{rc_u:08X})"
-        if rc_u in {0x800B0109, 0x800B010A, 0x800B0101}:
-            return "untrusted", f"WinVerifyTrust certificate chain untrusted or expired (0x{rc_u:08X})"
+        if rc_u in {0x800B0101}:
+            return "expired", f"WinVerifyTrust certificate validity expired (0x{rc_u:08X})"
+        if rc_u in {0x800B0109, 0x800B010A}:
+            return "untrusted", f"WinVerifyTrust certificate chain untrusted (0x{rc_u:08X})"
+        if rc_u in {0x800B010C, 0x80092010}:
+            return "revoked", f"WinVerifyTrust reported revoked certificate (0x{rc_u:08X})"
         if rc_u == 0x800B0100:
             return "unsigned", "No Windows Authenticode signature subject found"
         return "untrusted", f"WinVerifyTrust status 0x{rc_u:08X}"
@@ -286,11 +290,12 @@ def verify_pe_signature(data: bytes, target_path: str | Path | None = None) -> S
         )
     if expired:
         return SignatureVerification(
-            status="untrusted",
+            status="expired",
             scheme="authenticode",
             signer=signer_name,
             issuer=issuer_name,
-            details="Authenticode PE digest matches, but signer certificate is outside validity period",
+            algorithm="SHA-256" if pe_sha256 in pkcs7_der else "SHA-1",
+            details="Authenticode PE digest matches, but signer/chain certificate is outside validity period",
         )
     return SignatureVerification(
         status="verification_unavailable",
@@ -640,6 +645,16 @@ def verify_sigstore_bundle(artifact_bytes: bytes, bundle_path: str | Path) -> Si
         signer_san = _cert_cn(cert.subject)
 
     has_rekor = bool((vmat.get("tlogEntries") or []))
+    now = datetime.now(timezone.utc)
+    if cert.not_valid_after_utc < now or cert.not_valid_before_utc > now:
+        return SignatureVerification(
+            status="expired",
+            scheme="sigstore",
+            signer=signer_san,
+            issuer=_cert_cn(cert.issuer),
+            algorithm="SHA-256/Sigstore",
+            details="Sigstore cryptographic signature verified, but Fulcio certificate validity period expired",
+        )
     return SignatureVerification(
         status="valid" if has_rekor else "untrusted",
         scheme="sigstore",

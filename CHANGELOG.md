@@ -2,6 +2,15 @@
 
 All notable changes to **BinScope** are documented in this file.
 
+## [1.2.0] - 2026-12-18
+
+### Added & Enhanced
+- **Expanded Format Support & Matrix (`analyzers/containers.py`, `docs/FORMAT_MATRIX.md`):** Added deep extraction & inspection for `.tar`/`.tgz`/`.tar.bz2`/`.tar.xz`, Debian `.deb` (`ar` + `control.tar` + `data.tar` + SUID/SGID detection), Android `.aab` & standalone `.dex`, and OCI image layouts (`index.json`, root user flag, redacted env vars), alongside honest header-only metadata extraction for `.rpm`, `.7z`, `.msi`, and `.obj`/`.o` COFF objects.
+- **Deep Static Metadata (`elf.py`, `pe.py`, `utils.py`, `perf.py`, `verify.py`):** Added single-pass streaming **SHA-512** (+ optional **BLAKE3**), ELF `.note.gnu.build-id`, `.comment` compiler signatures, DWARF debug detection, PE Rich header / compiler hints, Package URL (`purl`) extraction, and explicit `expired` / `revoked` cryptographic certificate status distinctions.
+- **Vulnerability Database Engine (`vuln/updater.py`, `binscope update-db`):** Added atomic offline/opt-in database updates supporting OSV ecosystem feeds, CISA KEV flags, FIRST EPSS scores, local feed bundles, PURL/CPE matching, alias deduplication, withdrawn advisory filtering, SHA-256 integrity verification, 1-command rollback (`--rollback`), and cache invalidation on DB updates.
+- **Risk Classification & Evaluation Corpus (`rules/capabilities.py`, `scripts/eval_corpus.py`, `docs/EVALUATION_METRICS.md`):** Separated findings into `confirmed_vulnerability`, `potential_vulnerability`, `suspicious_indicator`, `informational`, and `incomplete_analysis`, with non-malware caveats on heuristics and measured Precision/Recall/F1 metrics.
+- **High-Scale Benchmarks & Checkpoints (`scripts/benchmark.py`, `docs/BENCHMARKS.md`, `perf.py`):** Added `ScanCheckpoint` directory resume tracking and measured Windows 11 benchmarks spanning 100 unique files, 1,000 mixed artifacts, an 8 MiB PE binary, cold vs. warm cache, and 100-artifact report generation.
+
 ## [1.1.0] - 2026-12-18
 
 ### Security & Hardening

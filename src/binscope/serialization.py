@@ -35,6 +35,8 @@ def report_from_dict(raw: dict[str, Any]) -> ArtifactReport:
             confidence=f.get("confidence", "observed"),
             confidence_score=float(f.get("confidence_score", 0.9)),
             evidence=[EvidenceItem(**ev) for ev in f.get("evidence", [])],
+            risk_category=f.get("risk_category", ""),
+            limitations=f.get("limitations", ""),
         )
         for f in raw.get("findings", [])
     ]
@@ -50,6 +52,7 @@ def report_from_dict(raw: dict[str, Any]) -> ArtifactReport:
         overall_entropy=float(raw["overall_entropy"]),
         artifact_type=raw["artifact_type"],
         architecture=raw.get("architecture", "unknown"),
+        sha512=raw.get("sha512", ""),
         format_details=dict(raw.get("format_details", {})),
         hardening=HardeningSummary(**hard_raw),
         signature=SignatureVerification(**sig_raw),

@@ -73,6 +73,8 @@ def consolidate_and_calibrate_findings(findings: list[Finding]) -> list[Finding]
                 confidence=f.confidence,
                 confidence_score=f.confidence_score,
                 evidence=list(f.evidence),
+                risk_category=f.risk_category,
+                limitations=f.limitations,
             )
         else:
             existing = merged[f.rule_id]

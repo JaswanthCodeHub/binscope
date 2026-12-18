@@ -59,10 +59,17 @@ def get_resource_profile(name: str = "balanced") -> ResourceProfile:
     return RESOURCE_PROFILES[key]
 
 
-def stream_file_hashes(path: str | Path, chunk_size: int = CHUNK_SIZE) -> tuple[str, str, int]:
-    """Compute (sha256, md5, byte_size) via 64 KiB streaming reads without buffering entire file."""
+def stream_all_hashes(path: str | Path, chunk_size: int = CHUNK_SIZE) -> tuple[str, str, str, int, str]:
+    """Compute (sha256, md5, sha512, byte_size, optional_blake3) in one 64 KiB streaming pass."""
+    try:
+        import blake3 as _b3  # type: ignore[import-not-found]
+        b3_hasher = _b3.blake3()
+    except ImportError:
+        b3_hasher = None
+
     sha = hashlib.sha256()
     md5 = hashlib.md5(usedforsecurity=False)
+    sha512 = hashlib.sha512()
     total = 0
     with Path(path).open("rb") as fh:
         while True:
@@ -71,8 +78,18 @@ def stream_file_hashes(path: str | Path, chunk_size: int = CHUNK_SIZE) -> tuple[
                 break
             sha.update(buf)
             md5.update(buf)
+            sha512.update(buf)
+            if b3_hasher is not None:
+                b3_hasher.update(buf)
             total += len(buf)
-    return sha.hexdigest(), md5.hexdigest(), total
+    b3_hex = b3_hasher.hexdigest() if b3_hasher is not None else ""
+    return sha.hexdigest(), md5.hexdigest(), sha512.hexdigest(), total, b3_hex
+
+
+def stream_file_hashes(path: str | Path, chunk_size: int = CHUNK_SIZE) -> tuple[str, str, int]:
+    """Compute (sha256, md5, byte_size) via 64 KiB streaming reads without buffering entire file."""
+    sha256, md5, _sha512, total, _b3 = stream_all_hashes(path, chunk_size=chunk_size)
+    return sha256, md5, total
 
 
 class StructuredJsonFormatter(logging.Formatter):
@@ -122,3 +139,34 @@ class ScanController:
 
     def elapsed_seconds(self) -> float:
         return round(time.monotonic() - self._start, 4)
+
+
+class ScanCheckpoint:
+    """Persistent checkpoint tracker for interrupted multi-file directory scans."""
+
+    def __init__(self, checkpoint_path: str | Path | None = None) -> None:
+        self.path = Path(checkpoint_path) if checkpoint_path else None
+        self.completed: dict[str, str] = {}
+        if self.path and self.path.is_file():
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self.completed = {str(k): str(v) for k, v in raw.get("completed", {}).items()}
+            except Exception:
+                self.completed = {}
+
+    def is_done(self, rel_name: str, sha256: str) -> bool:
+        return self.completed.get(rel_name) == sha256
+
+    def mark_done(self, rel_name: str, sha256: str) -> None:
+        self.completed[rel_name] = sha256
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"completed": self.completed}), encoding="utf-8")
+            tmp.replace(self.path)
+
+    def clear(self) -> None:
+        self.completed.clear()
+        if self.path and self.path.exists():
+            self.path.unlink(missing_ok=True)

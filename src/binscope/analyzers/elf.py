@@ -307,6 +307,7 @@ def analyze_elf(data: bytes, report: ArtifactReport) -> ArtifactReport:
                     ecosystem="elf-so",
                     source="ELF:DT_NEEDED",
                     confidence=0.65,
+                    purl=f"pkg:generic/{m.group(1)}@{m.group(2)}",
                 )
             )
 
@@ -320,10 +321,35 @@ def analyze_elf(data: bytes, report: ArtifactReport) -> ArtifactReport:
                     ecosystem="elf-so",
                     source="ELF:DT_SONAME",
                     confidence=0.75,
+                    purl=f"pkg:generic/{m_so.group(1)}@{m_so.group(2)}",
                 )
             )
 
     report.exports = sorted(set(exported_syms))
+
+    # Extract ELF Build-ID (.note.gnu.build-id / SHT_NOTE), compiler .comment, and DWARF sections
+    build_id = ""
+    compilers: list[str] = []
+    dwarf_sections: list[str] = []
+    for sec in raw_sections:
+        sname = sec["name"]
+        if sname.startswith((".debug_", ".zdebug_")):
+            dwarf_sections.append(sname)
+        elif sname == ".comment" and sec["size"] > 0:
+            raw_cmt = safe_slice(data, sec["offset"], min(sec["size"], 8192))
+            for part in raw_cmt.split(b"\x00"):
+                txt = part.decode("utf-8", errors="replace").strip()
+                if txt and len(compilers) < 12 and txt not in compilers:
+                    compilers.append(txt[:160])
+        elif sname == ".note.gnu.build-id" or sec["type"] == 7:
+            note_bytes = safe_slice(data, sec["offset"], min(sec["size"], 4096))
+            if len(note_bytes) >= 12:
+                namesz, descsz, ntype = struct.unpack_from(f"{end}III", note_bytes, 0)
+                name_end = 12 + ((namesz + 3) & ~3)
+                if ntype == 3 and namesz <= 64 and name_end + descsz <= len(note_bytes):
+                    note_name = note_bytes[12 : 12 + namesz].rstrip(b"\x00")
+                    if note_name == b"GNU":
+                        build_id = note_bytes[name_end : name_end + descsz].hex()
 
     is_pie = (e_type == 3) and (bool(interp_path) or has_df1_pie or e_entry != 0)
     dep_nx = None if gnu_stack_flags is None else not bool(gnu_stack_flags & PF_X)
@@ -338,6 +364,8 @@ def analyze_elf(data: bytes, report: ArtifactReport) -> ArtifactReport:
         notes.append(f"Writable + executable PT_LOAD segments at: {', '.join(rwx_segments)}")
     if rpaths:
         notes.append(f"RPATH/RUNPATH set: {', '.join(rpaths)}")
+    if dwarf_sections:
+        notes.append(f"DWARF debug symbols present ({len(dwarf_sections)} section(s))")
 
     report.format_details = {
         "elf_class": "ELF64" if is_64 else "ELF32",
@@ -350,6 +378,9 @@ def analyze_elf(data: bytes, report: ArtifactReport) -> ArtifactReport:
         "rpaths": rpaths,
         "rwx_segments": rwx_segments,
         "fortify_source": has_fortify,
+        **({"build_id": build_id} if build_id else {}),
+        **({"compilers": compilers} if compilers else {}),
+        **({"dwarf_debug": {"present": True, "sections": sorted(set(dwarf_sections))[:20]}} if dwarf_sections else {}),
     }
 
     report.hardening = HardeningSummary(
