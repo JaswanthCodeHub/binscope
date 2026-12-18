@@ -1,17 +1,18 @@
 # BinScope Development Progress
 
 ## Current Phase
-**Phase 3 — Professional Security Dashboard (`v0.5.0`)** — Implemented & tested (`27/27` tests passing). Ready for PR #4 -> CI -> merge -> `v0.5.0`.
+**Phase 4 — Intelligent Security Analysis (`v0.6.0`)** — Implemented & tested (`31/31` tests passing). Ready for PR #5 -> CI -> merge -> `v0.6.0`.
 
 ## Verified Checkpoints
 - **Phase 0 (`c888e5a`, PR #1):** Merged (`12/12` tests, 6/6 CI jobs).
 - **Phase 1 (`88c1fe7`, PR #2, `v0.3.0`):** Merged (`21/21` tests, 6/6 CI jobs).
 - **Phase 2 (`1a26bed`, PR #3, `v0.4.0`):** Merged (`24/24` tests, 6/6 CI jobs, `docs/BENCHMARKS.md`).
-- **Phase 3 (`phase-3-dashboard`):** `27/27` tests passing (`storage.py`, 12-page dashboard UI, REST API, token auth, retention purge).
+- **Phase 3 (`db3915d`, PR #4, `v0.5.0`):** Merged (`27/27` tests, 6/6 CI jobs).
+- **Phase 4 (`phase-4-intelligence`):** `31/31` tests passing (`intelligence.py`, suppressions with expiry, policy evaluation, deterministic offline explainability, AI untrusted-input sanitization).
 
 ## Completed Tasks
-- [x] Phase 0–2 (`v0.2.0`–`v0.4.0`).
-- [x] Phase 3: SQLite report store (`storage.py`), localhost-default 12-page Cybersecurity Dashboard (`dashboard/ui.py`, `dashboard/server.py`) with dark/light themes, SVG charts, exports, YARA validator, release diff UI, retention controls, non-loopback bearer token auth, and `binscope dashboard` CLI.
+- [x] Phase 0–3 (`v0.2.0`–`v0.5.0`).
+- [x] Phase 4: Finding consolidation & confidence calibration, time-bounded suppressions with mandatory reason (`--suppressions`), declarative security policies (`--policy`), offline deterministic explanation engine (`--explain`), prompt-injection sanitizer & grounded AI adapter validation.
 
 ## Pending Tasks
 - [ ] Merge Phase 2 PR #3 and release `v0.4.0`.

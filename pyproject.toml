@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "binscope"
-version = "0.5.0"
+version = "0.6.0"
 description = "Open-source binary supply-chain, capability, and release-diff auditor for PE, ELF, Mach-O, Electron ASAR, and Android APK artifacts."
 readme = "README.md"
 license = "MIT"
