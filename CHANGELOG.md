@@ -2,6 +2,19 @@
 
 All notable changes to **BinScope** are documented in this file.
 
+## [1.3.0] - 2026-12-18
+
+### Added & Enhanced
+- **Groq-Only AI Security Assistant (`src/binscope/ai/`):**
+  - Strictly enforces Groq (`api.groq.com`) for external AI inference while keeping 100% of binary scanning and fallback explanations functional offline. Explicitly blocks OpenAI (`gpt-*`, `openai/gpt-oss-*`), xAI (`grok*`), Google Gemini, Anthropic Claude, OpenRouter, Ollama, and `llama.cpp`.
+  - Dynamic Groq `/openai/v1/models` catalog discovery with family/capability eligibility filtering (`fast`, `reasoning`, `long_context`, `vision`) and automatic multi-model failover falling back safely to the deterministic **Offline Security Explanation Engine**.
+  - Cross-platform OS Credential Manager key storage (Windows Credential Manager `CredWriteW`, macOS Keychain, Linux `secret-tool`, or session memory) — never requiring manual `.env` files or storing keys in SQLite/JSON/HTML outputs.
+  - Local SQLite `FTS5` grounded retrieval (`retrieval.py`), privacy preview + secret/filesystem path redaction, and untrusted-string prompt-injection sanitization.
+- **20-Page Light-First UI & Cross-Platform Desktop Application (`src/binscope/desktop/`, `dashboard/ui.py`):**
+  - Upgraded the SPA from 12 to 20 interactive pages defaulting to a neutral, accessible professional light theme with optional dark theme toggle, drag-and-drop binary scanning, Release Comparison, Policy Manager, VulnDB updates, System Diagnostics, and Groq AI chat sidebar.
+  - Added native `binscope desktop` launcher (`PySide6` QtWebEngine -> installed Edge/Chrome `--app` standalone shell -> browser fallback), native OS file/folder pickers, and Windows/macOS/Linux PyInstaller bundling specification (`scripts/build_desktop_package.py`).
+- **CLI & REST API Additions:** Added `binscope ai (ask|status|configure|models|preview)` and `binscope desktop` CLI subcommands plus `/api/ai/*`, `/api/policy/evaluate`, `/api/vulndb*`, `/api/diagnostics`, and `/api/desktop/*` HTTP endpoints.
+
 ## [1.2.0] - 2026-12-18
 
 ### Added & Enhanced

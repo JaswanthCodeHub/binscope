@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Sequence
 
 from binscope import __version__
+from binscope.ai import GroqSecurityAssistant
 from binscope.analyzers.indicators import load_binary_file
 from binscope.cache import ScanCache
 from binscope.dashboard.server import create_dashboard_server
+from binscope.desktop.app import create_desktop_shortcut, launch_desktop_app
 from binscope.diff import diff_reports
 from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
@@ -334,6 +336,38 @@ def _cmd_update_db(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_desktop(args: argparse.Namespace) -> int:  # pragma: no cover - interactive desktop GUI
+    if args.install_shortcut:
+        p = create_desktop_shortcut()
+        print(f"Created BinScope desktop launcher: {p}")
+        return 0
+    launch_desktop_app(port=args.port, db_path=args.db_path, backend=args.backend)
+    return 0
+
+
+def _cmd_ai(args: argparse.Namespace) -> int:
+    assistant = GroqSecurityAssistant()
+    rep_dict = None
+    if args.target:
+        rep_dict = analyze_file(args.target).to_dict()
+    if args.preview:
+        prev = assistant.build_privacy_preview(args.question, report_dict=rep_dict)
+        print(json.dumps(prev, indent=2))
+        return 0
+    res = assistant.ask(
+        args.question,
+        report_dict=rep_dict,
+        selected_model=args.model,
+        provider="offline" if args.offline else "groq",
+        allow_external_ai=bool(args.opt_in_groq),
+    )
+    if args.format == "json":
+        print(json.dumps(res, indent=2))
+    else:
+        print(res["answer"])
+    return 0
+
+
 def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - interactive server loop
     import webbrowser
 
@@ -532,6 +566,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dash_p.add_argument("--open-browser", action="store_true", help="Open dashboard URL in default browser")
     dash_p.set_defaults(func=_cmd_dashboard)
+
+    desk_p = sub.add_parser("desktop", help="Launch BinScope cross-platform Desktop Application")
+    desk_p.add_argument("--port", type=int, default=0, help="Localhost port (default: ephemeral)")
+    desk_p.add_argument("--db-path", help="Custom SQLite workspace database path")
+    desk_p.add_argument("--backend", choices=["auto", "qt", "app", "browser"], default="auto", help="Desktop shell backend")
+    desk_p.add_argument("--install-shortcut", action="store_true", help="Install OS launcher shortcut and exit")
+    desk_p.set_defaults(func=_cmd_desktop)
+
+    ai_p = sub.add_parser("ai", help="Query BinScope Groq-only AI or deterministic Offline Security Explanation Engine")
+    ai_p.add_argument("question", help="Security question to ask")
+    ai_p.add_argument("-t", "--target", help="Optional binary/package to analyze as scan context")
+    ai_p.add_argument("--model", default="auto", help="Approved Groq model ID or 'auto'")
+    ai_p.add_argument("--offline", action="store_true", help="Force deterministic Offline Security Explanation Engine")
+    ai_p.add_argument("--opt-in-groq", action="store_true", help="Explicitly consent to sending scrubbed metadata to Groq API")
+    ai_p.add_argument("--preview", action="store_true", help="Show sanitized payload that would be transmitted to Groq and exit")
+    ai_p.add_argument("-f", "--format", choices=["terminal", "json"], default="terminal")
+    ai_p.set_defaults(func=_cmd_ai)
 
     return parser
 
