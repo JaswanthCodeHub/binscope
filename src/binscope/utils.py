@@ -92,7 +92,7 @@ def redact_secret(value: str) -> str:
     """Mask sensitive secrets before emitting reports or logs."""
     cleaned = value.strip()
     if "PRIVATE KEY" in cleaned:
-        return "-----BEGIN PRIVATE KEY----- [REDACTED]"
+        return "[REDACTED-PRIVATE-KEY]"
     if len(cleaned) <= 8:
         return "*" * len(cleaned)
     return f"{cleaned[:4]}...{cleaned[-4:]}"

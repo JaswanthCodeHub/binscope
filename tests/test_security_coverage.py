@@ -50,7 +50,7 @@ from tests.fixtures import build_apk_fixture, build_elf64_fixture, build_pe64_fi
 class SecurityCoverageTests(unittest.TestCase):
     def test_utils_and_safety_edge_cases(self) -> None:
         self.assertEqual(redact_secret("short"), "*****")
-        self.assertIn("[REDACTED]", redact_secret("-----BEGIN RSA PRIVATE KEY-----\nABC"))
+        self.assertIn("[REDACTED", redact_secret("-----BEGIN RSA PRIVATE KEY-----\nABC"))
         self.assertEqual(safe_slice(b"abc", -1, 2), b"")
         self.assertEqual(safe_slice(b"abc", 10, 2), b"")
         self.assertEqual(read_cstring(b"abc", 10), "")
@@ -77,7 +77,11 @@ class SecurityCoverageTests(unittest.TestCase):
         zi_big.compress_size = 10
         self.assertFalse(check_zip_member_metadata(zi_big, ArchiveBudget(max_member_bytes=100)))
 
-        # Lying ZipInfo file_size=10 vs actual 150000 uncompressed stream
+        # Redacted PEM placeholder must NOT trigger SECRET-EXPOSED, while real PEM body MUST trigger it
+        redacted_rep = analyze_bytes(b"-----BEGIN PRIVATE KEY----- [REDACTED]\n", "notes.txt")
+        self.assertNotIn("SECRET-EXPOSED", {f.rule_id for f in redacted_rep.findings})
+        real_pem_rep = analyze_bytes(b"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234\n", "key.bin")
+        self.assertIn("SECRET-EXPOSED", {f.rule_id for f in real_pem_rep.findings})
         bio = io.BytesIO()
         with zipfile.ZipFile(bio, "w") as zf:
             zf.writestr("lie.txt", b"A" * 150000)
