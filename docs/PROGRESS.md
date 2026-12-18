@@ -1,25 +1,23 @@
 # BinScope Development Progress
 
 ## Current Phase
-**Phase 4 — Intelligent Security Analysis (`v0.6.0`)** — Implemented & tested (`31/31` tests passing). Ready for PR #5 -> CI -> merge -> `v0.6.0`.
+**Phases 5 & 6 — Advanced Release Security Intelligence & Developer Ecosystem (`v0.7.0`)** — Implemented & tested (`32/32` tests passing). Ready for PR #6 -> CI -> merge -> `v0.7.0`.
 
 ## Verified Checkpoints
 - **Phase 0 (`c888e5a`, PR #1):** Merged (`12/12` tests, 6/6 CI jobs).
 - **Phase 1 (`88c1fe7`, PR #2, `v0.3.0`):** Merged (`21/21` tests, 6/6 CI jobs).
 - **Phase 2 (`1a26bed`, PR #3, `v0.4.0`):** Merged (`24/24` tests, 6/6 CI jobs, `docs/BENCHMARKS.md`).
 - **Phase 3 (`db3915d`, PR #4, `v0.5.0`):** Merged (`27/27` tests, 6/6 CI jobs).
-- **Phase 4 (`phase-4-intelligence`):** `31/31` tests passing (`intelligence.py`, suppressions with expiry, policy evaluation, deterministic offline explainability, AI untrusted-input sanitization).
+- **Phase 4 (`379f2bb`, PR #5, `v0.6.0`):** Merged (`31/31` tests, 6/6 CI jobs).
+- **Phases 5–6 (`phase-5-6-ecosystem`):** `32/32` tests passing (`BinScopeClient` SDK, SPDX 2.3, CycloneDX 1.5, SARIF 2.1.0 schema checks, CSV, SBOM diff, GitLab CI, pre-commit, VS Code extension scaffold).
 
 ## Completed Tasks
-- [x] Phase 0–3 (`v0.2.0`–`v0.5.0`).
-- [x] Phase 4: Finding consolidation & confidence calibration, time-bounded suppressions with mandatory reason (`--suppressions`), declarative security policies (`--policy`), offline deterministic explanation engine (`--explain`), prompt-injection sanitizer & grounded AI adapter validation.
+- [x] Phase 0–4 (`v0.2.0`–`v0.6.0`).
+- [x] Phases 5–6: Public `BinScopeClient` Python SDK (`sdk.py`), SPDX 2.3 (`spdx.py`), CSV (`csv_report.py`), `sbom_diff` inside `DiffReport`, reusable policies (`examples/policies/`), GitLab CI (`examples/gitlab-ci.yml`), `.pre-commit-hooks.yaml`, `docs/API.md`, VS Code extension (`integrations/vscode/`), and schema-validated export tests.
 
 ## Pending Tasks
-- [ ] Merge Phase 2 PR #3 and release `v0.4.0`.
-- [ ] Phase 3 (`v0.5.0`): Local-first 12-page web dashboard + SQLite history store (`binscope dashboard`).
-- [ ] Phase 4 (`v0.6.0`): Explainable risk engine, suppressions with expiry, policy evaluation, optional AI adapter.
-- [ ] Phase 5–6 (`v0.7.0`): Advanced release policies, SPDX/CSV exports, Python SDK, GitLab CI, pre-commit, VS Code extension.
-- [ ] Phase 7–10 (`v1.0.0`): Enterprise docs, 3-OS CI & coverage, production release `v1.0.0`.
+- [ ] Merge Phases 5–6 PR #6 and release `v0.7.0`.
+- [ ] Phases 7–10 (`v1.0.0`): Enterprise docs (`CHANGELOG.md`, `SUPPORT.md`, `docs/THREAT_MODEL.md`), 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest`) + coverage measurement + permission hardening, complete README & persona guides, and verified `v1.0.0` release.
 
 ## Changed Files (Branch `phase-1-security-hardening`)
 - `pyproject.toml`, `README.md`, `docs/PROGRESS.md`, `docs/SECURITY_AUDIT.md`

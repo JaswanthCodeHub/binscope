@@ -349,7 +349,7 @@ function renderReports() {
     const tr = el("tr");
     tr.append(el("td", r.id), el("td", r.target_name));
     const td = el("td");
-    ["json", "sarif", "markdown", "html", "cyclonedx"].forEach(fmt => {
+    ["json", "sarif", "markdown", "html", "cyclonedx", "spdx", "csv"].forEach(fmt => {
       const a = el("a", fmt.toUpperCase(), "btn-sec");
       a.href = `/api/reports/${r.id}/export?format=${fmt}`;
       a.style.marginRight = "6px"; a.style.textDecoration = "none";

@@ -78,6 +78,21 @@ def diff_reports(baseline: ArtifactReport, target: ArtifactReport) -> DiffReport
             "scheme": target.signature.scheme,
         }
 
+    base_comps = {(c.ecosystem, c.name): c.version for c in baseline.components}
+    curr_comps = {(c.ecosystem, c.name): c.version for c in target.components}
+    added_comps = [f"{eco}:{nm}@{curr_comps[(eco, nm)]}" for (eco, nm) in sorted(set(curr_comps) - set(base_comps))]
+    removed_comps = [f"{eco}:{nm}@{base_comps[(eco, nm)]}" for (eco, nm) in sorted(set(base_comps) - set(curr_comps))]
+    changed_comps = [
+        {"component": f"{eco}:{nm}", "baseline_version": base_comps[(eco, nm)], "target_version": curr_comps[(eco, nm)]}
+        for (eco, nm) in sorted(set(base_comps) & set(curr_comps))
+        if base_comps[(eco, nm)] != curr_comps[(eco, nm)]
+    ]
+    sbom_diff = {
+        "added_components": added_comps,
+        "removed_components": removed_comps,
+        "changed_versions": changed_comps,
+    }
+
     # Recursively diff matching embedded native binaries (e.g., lib/*.so inside APK or .node inside ASAR)
     base_emb = {e.target_name: e for e in baseline.embedded_artifacts}
     curr_emb = {e.target_name: e for e in target.embedded_artifacts}
@@ -118,5 +133,6 @@ def diff_reports(baseline: ArtifactReport, target: ArtifactReport) -> DiffReport
         added_vulnerabilities=[curr_vulns[k] for k in sorted(set(curr_vulns) - set(base_vulns))],
         removed_vulnerabilities=[base_vulns[k] for k in sorted(set(base_vulns) - set(curr_vulns))],
         signature_change=sig_change,
+        sbom_diff=sbom_diff,
         embedded_diffs=embedded_diffs,
     )
