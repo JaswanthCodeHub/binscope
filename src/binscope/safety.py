@@ -7,6 +7,7 @@ import posixpath
 import re
 import stat
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 
 DEFAULT_MAX_FILE_BYTES = 128 * 1024 * 1024
@@ -122,18 +123,22 @@ def read_zip_member_safely(zf: zipfile.ZipFile, info: zipfile.ZipInfo, budget: A
     chunks: list[bytes] = []
     total = 0
     limit = budget.max_member_bytes
-    with zf.open(info, "r") as stream:
-        while True:
-            chunk = stream.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit:
-                budget.record_event(
-                    "ARCHIVE-HEADER-MISMATCH-BOMB",
-                    info.filename,
-                    f"Actual uncompressed stream exceeded {limit} bytes",
-                )
-                return None
-            chunks.append(chunk)
+    try:
+        with zf.open(info, "r") as stream:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    budget.record_event(
+                        "ARCHIVE-HEADER-MISMATCH-BOMB",
+                        info.filename,
+                        f"Actual uncompressed stream exceeded {limit} bytes",
+                    )
+                    return None
+                chunks.append(chunk)
+    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+        budget.record_event("ARCHIVE-CORRUPT-MEMBER", info.filename, f"Corrupt member stream: {exc}")
+        return None
     return b"".join(chunks)

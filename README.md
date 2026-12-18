@@ -1,83 +1,109 @@
 # BinScope
 
 [![CI](https://github.com/JaswanthCodeHub/binscope/actions/workflows/ci.yml/badge.svg)](https://github.com/JaswanthCodeHub/binscope/actions/workflows/ci.yml)
+[![Security Self-Audit](https://github.com/JaswanthCodeHub/binscope/actions/workflows/security.yml/badge.svg)](https://github.com/JaswanthCodeHub/binscope/actions/workflows/security.yml)
 [![Release](https://github.com/JaswanthCodeHub/binscope/actions/workflows/release.yml/badge.svg)](https://github.com/JaswanthCodeHub/binscope/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 
-**Open-source binary supply-chain, capability, SBOM, and release-verification auditor.**
+**Offline-first binary security analysis, software supply-chain auditing, and release-comparison intelligence.**
 
-BinScope reverse-engineers compiled and packaged software artifacts directly from their shipped bytes — **without requiring source code or heavy external disassemblers** — and produces offset-linked security findings, behavioral release diffs, CycloneDX v1.5 binary SBOMs, SARIF v2.1.0 alerts, SHA-256 release verification bundles, and interactive offline HTML reports.
+BinScope inspects compiled executables, mobile apps, desktop bundles, Java archives, WebAssembly modules, and release directories **without requiring source code, cloud uploads, or paid APIs** — delivering grounded findings, cryptographic signature verification, CycloneDX/SPDX SBOMs, SARIF alerts, behavioral release diffs, and a local 12-page cybersecurity dashboard.
 
 ---
 
 ## What Is the Use of BinScope? (For Every User & Every Build)
 
-Every user build eventually ships as a binary or archive (`.exe`, `.dll`, `.pyd`, `.so`, Mach-O, `.asar`, `.apk`, `.whl`), yet almost all security tooling stops at source-level `package.json` or `requirements.txt` files. **BinScope inspects what you actually download, ship, or deploy:**
-
-| Who Uses BinScope | Practical Use & Real-World Benefit |
+| User Persona | How BinScope Helps |
 |---|---|
-| **Everyday Users & IT Admins** | Inspect downloaded `.exe`, `.apk`, or Electron `.asar` desktop apps before installing them — see embedded URLs/IPs, Android permissions, debug flags, signatures, and hidden secrets in one readable HTML or terminal report. |
-| **Developers & Maintainers** | Run `binscope release ./dist` on every build to auto-generate **SHA-256 checksums, CycloneDX SBOMs, SARIF alerts, and audit summaries** ready to attach directly to your **GitHub Releases**. |
-| **DevSecOps & Release Engineers** | Drop `binscope diff v1.0 v1.1 --fail-on-regression` into CI/CD to block builds that accidentally disable ASLR/DEP/RELRO/PIE, drop code signatures, or introduce suspicious imports and endpoints. |
-| **Security Researchers & Reverse Engineers** | Save hours of repetitive initial triage across PE, ELF, Mach-O, ASAR, and APK artifacts, then export `--rea-plan` or import `--rea-bundle` for deep function-level analysis in Ghidra, JADX, or [REA](https://github.com/morluto/rea). |
+| **Everyday Users & IT Admins** | Inspect downloaded `.exe`, `.apk`, or `.asar` apps locally before installing — review embedded URLs, Android permissions, leaked secrets, hardening flags, and signature status. |
+| **Developers & Maintainers** | Run `binscope release ./dist` on every build to generate `SHA256SUMS.txt`, SARIF, HTML/Markdown audit summaries, and CycloneDX/SPDX SBOMs for GitHub Releases. |
+| **DevSecOps & Release Teams** | Gate CI/CD releases with `binscope diff v1.0 v1.1 --policy strict-release.yml` to block hardening regressions, dropped signatures, critical CVEs, or unexpected network endpoints. |
+| **Security & Reverse Engineers** | Triage PE, ELF, Mach-O, APK, ASAR, JAR, and WASM artifacts in seconds with optional YARA rules, then export `--rea-plan` or import `--rea-bundle` for deep Ghidra/JADX analysis. |
 
 ---
 
-## Comparison with Existing Tooling
+## Local Security Dashboard (`binscope dashboard`)
 
-| Capability | Source Lockfile Scanners (`npm audit`, `pip-audit`) | Full GUI Disassemblers (Ghidra, IDA, JADX) | **BinScope** |
-|---|---|---|---|
-| Audits compiled `.exe`, `.dll`, `.so`, Mach-O without source | No | Manual | **Automated CLI & CI** |
-| Audits Electron `.asar`, Python `.whl`, & Android `.apk` (Binary AXML + nested `.so`) | Partial | Manual | **Built-in** |
-| Catches silent capability & hardening regressions (`v1` vs `v2` diff) | No | Manual | **`binscope diff`** |
-| Generates complete Release Verification Bundles (SHA-256 + SBOM + SARIF + HTML) | No | No | **`binscope release`** |
-| Extracts binary-verified CycloneDX v1.5 SBOM | Manifest-only | No | **`binscope sbom`** |
-| Bridges into deep decompilation sessions (REA / Ghidra / JADX) | No | Native | **`--rea-bundle` / `--rea-plan`** |
+Launch a 100% offline, localhost-bound (`127.0.0.1:8420`) 12-page cybersecurity dashboard with light/dark themes, SQLite scan history, YARA rule validation, release comparison, SBOM explorer, and 1-click exports:
 
----
+![BinScope Local Security Dashboard](docs/assets/dashboard-preview.png)
 
-## Supported Artifact Formats
-
-| Format | What BinScope Reverse-Engineers |
-|---|---|
-| **Windows PE / COFF** (`.exe`, `.dll`, `.pyd`, `.sys`) | PE32/PE32+ headers, ASLR / DEP(NX) / CFG mitigation flags, section permissions & Shannon entropy, RVA-resolved Import & Export tables, CodeView `RSDS` PDB paths, `.NET` `BSJB` metadata, Authenticode presence & boundary filtering |
-| **Linux / Android ELF** (ELF32/ELF64, `.so`) | Program & section headers, PIE, `PT_GNU_STACK` NX, Partial/Full RELRO, stack canaries (`__stack_chk_fail`), `FORTIFY_SOURCE` (`*_chk`), `DT_NEEDED`, insecure `RPATH`/`RUNPATH`, RWX segments, `.dynsym` imports/exports |
-| **macOS Mach-O** (Thin & Universal Fat) | Architecture slices, `MH_PIE`, `MH_NO_HEAP_EXECUTION`, `LC_LOAD_DYLIB`, `LC_RPATH`, `LC_CODE_SIGNATURE`, FairPlay encryption flags |
-| **Electron ASAR** (`.asar`) | Chromium Pickle binary headers, `package.json` dependencies & entrypoints, Electron security anti-patterns (`nodeIntegration`, `contextIsolation: false`, `webSecurity: false`, `child_process`, `eval`), recursive inspection of embedded `.node`/`.dll`/`.so` addons |
-| **Android APK** (`.apk`) | Pure-Python Binary XML (`AXML`) `AndroidManifest.xml` parser (package, permissions, `debuggable`, `usesCleartextTraffic`, `allowBackup`, exported components), v1/v2+ signatures, `classes*.dex` API markers, recursive ELF `.so` auditing |
-| **Java JAR / WAR** (`.jar`, `.war`) | `MANIFEST.MF`, Maven `pom.properties` components, `.SF`/PKCS#7 signatures, Java gadget bytecode (`InitialContext`, `ObjectInputStream`, `Runtime`), embedded native libs |
-| **WebAssembly** (`.wasm`) | Pure-Python LEB128 section parser, `custom` sections, WASI/host imports, exports, memory page limits, data-segment IOCs |
-| **Archives & Python Wheels** (`.zip`, `.whl`) | Package member inventory, `.dist-info/METADATA` components, Zip-Slip/symlink/bomb protection, recursive native `.pyd`/`.dll`/`.so` inspection |
-
----
-
-## Example Output (`python312.dll`)
-
-```text
-========================================================================
-BinScope v0.2.0 - Artifact Audit Report
-========================================================================
-Target      : python312.dll
-Type / Arch : PE / x86_64
-Size        : 6,945,272 bytes (entropy: 6.13 bits/byte)
-SHA-256     : 9a0e3435aaa680d868150f87ab3e388ad2eebc22f87e036155c7b4eda8cd2120
-Symbols     : 361 imports (19 libs) | 1706 exports
-Risk Score  : 18/100 (max severity: MEDIUM)
-
-Hardening Posture:
-  ASLR: ENABLED | DEP/NX: ENABLED | PIE: ENABLED | RELRO: N/A
-  Canary: N/A | CFG: DISABLED | Signed: ENABLED
-  Debug PDB   : D:\a\1\b\bin\amd64\python312.pdb
+```bash
+binscope dashboard --open-browser
 ```
 
 ---
 
-## Quick Start
+## Architecture
 
-### Install from GitHub Releases or Source
+```mermaid
+flowchart LR
+    A["Shipped Artifacts (PE / ELF / Mach-O / APK / ASAR / JAR / WASM / WHL)"] --> B["Safety Guard & Streaming Hasher"]
+    B --> C["Format Parsers & Extension Mismatch Detector"]
+    C --> D["Signature Verifier + YARA + Versioned CVE Matcher"]
+    D --> E["Explainable Rules, Suppressions & Policy Engine"]
+    E --> F["CLI / SARIF / HTML / Markdown / CSV / CycloneDX / SPDX"]
+    E --> G["Release Diff & Bundle Generator"]
+    E --> H["Localhost 12-Page Dashboard + SQLite Store"]
+```
 
-Install directly from a published wheel on the [Releases page](https://github.com/JaswanthCodeHub/binscope/releases), or clone and install locally:
+---
+
+## How BinScope Compares (Complementary Positioning)
+
+BinScope is designed as a **release security intelligence and binary triage layer** that complements specialized tools rather than claiming to replace them:
+
+| Tool | Primary Strength | Where BinScope Complements It |
+|---|---|---|
+| **Ghidra** | Deep interactive decompilation, CFG recovery, and manual reverse engineering | BinScope provides fast automated triage, mitigation/SBOM extraction, CI release diffs, and `--rea-plan` entry points before opening Ghidra. |
+| **capa** | Deep function/basic-block behavioral capability matching on native binaries | BinScope covers multi-format release bundles (APK Binary XML, Electron ASAR, JAR, WASM, WHL) alongside PE/ELF/Mach-O and release-to-release regression gates. |
+| **Trivy / Syft** | Container/OS package/lockfile CVE & SBOM scanning | BinScope inspects compiled shipped artifacts when source lockfiles are missing, verifying PE/ELF/APK/ASAR headers, signatures, and binary release diffs. |
+| **VirusTotal** | Cloud multi-AV reputation & dynamic sandbox intelligence | BinScope runs **100% offline** with zero external file uploads, suitable for proprietary/pre-release binaries and air-gapped environments. |
+
+---
+
+## Supported Binary & Package Formats
+
+| Format | Extracted Reverse-Engineering Evidence |
+|---|---|
+| **Windows PE / COFF** (`.exe`, `.dll`, `.pyd`, `.sys`) | PE32/PE32+ headers, ASLR/DEP/CFG mitigations, section flags & entropy, RVA-resolved Import/Export tables, CodeView `RSDS` PDB paths, `.NET` `BSJB` metadata, `VS_VERSION_INFO`, Authenticode PKCS#7 & Windows `WinVerifyTrust` |
+| **Linux / Android ELF** (ELF32/ELF64, `.so`) | Program & section headers, `PT_INTERP`, `PT_GNU_STACK` NX, PIE, Partial/Full RELRO, stack canaries, `FORTIFY_SOURCE`, `DT_NEEDED`, insecure `RPATH`/`RUNPATH`, RWX segments, `.dynsym` |
+| **macOS Mach-O** (Thin & Universal Fat) | Multi-arch slices, `MH_PIE`, `MH_NO_HEAP_EXECUTION`, `LC_LOAD_DYLIB`, `LC_RPATH`, `LC_CODE_SIGNATURE` CodeDirectory page-hash verification & `codesign` on macOS |
+| **Android APK** (`.apk`) | Pure-Python Binary XML (`AXML`) manifest parser, permissions, `debuggable`, `usesCleartextTraffic`, `allowBackup`, exported components, v1/v2+ signing validation, `classes*.dex` APIs, recursive ELF `.so` audits |
+| **Electron ASAR** (`.asar`) | Chromium Pickle headers, `package.json` dependencies, Electron security flags (`nodeIntegration`, `contextIsolation: false`, `webSecurity: false`, `child_process`), recursive `.node`/`.dll`/`.so` inspection |
+| **Java JAR / WAR** (`.jar`, `.war`) | `MANIFEST.MF`, Maven `pom.properties` components, `.SF`/PKCS#7 signatures, Java gadget bytecode (`InitialContext`, `ObjectInputStream`, `Runtime`), embedded native libs |
+| **WebAssembly** (`.wasm`) | Pure-Python LEB128 section parser, `custom` sections, WASI/host imports, exports, memory page limits, data-segment IOCs |
+| **Python Wheels & ZIP** (`.whl`, `.zip`) | `.dist-info/METADATA` dependencies, Zip-Slip/symlink/compression-bomb protection, recursive native `.pyd`/`.dll`/`.so` inspection |
+
+---
+
+## Release Comparison Demonstration (`binscope diff`)
+
+Catch silent regressions before shipping `v1.1`:
+
+```bash
+binscope diff release-v1.0.exe release-v1.1.exe --policy examples/policies/strict-release.yml --format markdown
+```
+
+BinScope flags:
+- Hardening regressions (`ASLR`, `DEP/NX`, `PIE`, `RELRO` downgrades, dropped signatures)
+- Newly imported libraries/symbols and newly added Android permissions
+- Added/removed/upgraded SBOM components (`sbom_diff`)
+- Newly embedded URLs, public IPs, commands, and redacted secrets
+- Version-matched CVEs introduced in updated components
+
+---
+
+## Quick Start & Installation
+
+### Install
+
+```bash
+pip install git+https://github.com/JaswanthCodeHub/binscope.git@v1.0.0
+```
+
+Or from a local clone or GitHub Release wheel (`.whl`):
 
 ```bash
 git clone https://github.com/JaswanthCodeHub/binscope.git
@@ -85,80 +111,80 @@ cd binscope
 pip install -e .
 ```
 
-### Run via Docker
+### Core CLI Commands
 
 ```bash
-docker build -t binscope .
-docker run --rm -v "${PWD}:/work" binscope scan /work/app.apk --format html -o /work/report.html
-```
+# Single file or directory scan
+binscope scan application.exe
+binscope scan ./release --format sarif --output binscope.sarif --fail-on high
 
-### Core Commands
+# Cryptographic signature & checksum verification
+binscope verify application.exe --require-valid
+binscope verify artifact.bin --sigstore artifact.sigstore.json
+binscope verify artifact.bin --checksums SHA256SUMS.txt
 
-```bash
-# 1. Audit a single binary or package
-binscope scan path/to/app.exe
-binscope scan path/to/app.apk --format sarif --output report.sarif --fail-on high
-binscope scan path/to/app.asar --format html --output report.html
-
-# 2. Generate a full Release Verification Bundle for any user build folder
-#    Writes SHA256SUMS.txt, release-audit.{md,html,sarif,json}, per-artifact CycloneDX SBOMs, & optional release-diff.md
+# Release comparison & automated bundle generation
+binscope diff old-release.apk new-release.apk --fail-on-regression
 binscope release ./dist --output-dir ./release-bundle --baseline-dir ./prev-dist --fail-on-regression
 
-# 3. Recursively audit a build/release folder
-binscope scan-dir ./dist --format markdown --output release-audit.md --fail-on high
+# SBOM generation (CycloneDX v1.5 or SPDX v2.3)
+binscope sbom ./release --format cyclonedx --output bom.cdx.json
+binscope sbom ./release --format spdx --output bom.spdx.json
 
-# 4. Compare two releases for regressions, new URLs, new imports, or new permissions
-binscope diff release-v1.0.apk release-v1.1.apk --format markdown --fail-on-regression
+# YARA, custom YAML rules, offline CVE DB, suppressions, & explainability
+binscope scan app.jar --yara rules/ --suppressions sup.yml --policy examples/policies/strict-release.yml --explain
 
-# 5. Export a binary-verified CycloneDX v1.5 SBOM
-binscope sbom path/to/app.exe --output bom.cdx.json
+# Local 12-page dashboard
+binscope dashboard --open-browser
+```
 
-# 6. Verify cryptographic signatures (Authenticode, Mach-O, APK, JAR, Sigstore, SHA256SUMS)
-binscope verify path/to/app.exe --require-valid
-binscope verify path/to/artifact.bin --sigstore artifact.sigstore.json
-binscope verify path/to/artifact.bin --checksums SHA256SUMS.txt
+### Python SDK
 
-# 7. Scan with local YARA rules & version-aware offline CVE intelligence (or opt-in OSV)
-binscope scan path/to/app.jar --yara rules/ --cve-db custom_cves.json
-binscope scan path/to/app.asar --online-osv
+```python
+from binscope import BinScopeClient
 
-# 8. Apply custom YAML rules & link REA (reverse-engineer-anything) evidence bundles
-binscope scan vendor.dll --rules examples/custom_rules.yml
-binscope scan target.exe --rea-bundle evidence.json --rea-plan next_steps.json
-
-# 9. List built-in capability rules
-binscope rules
+client = BinScopeClient(profile="balanced", use_cache=True)
+report = client.scan_file("dist/app.exe")
+verdict = client.evaluate_policy(report, "examples/policies/strict-release.yml")
+print(report.risk_score, report.signature.status, verdict.verdict)
 ```
 
 ---
 
-## Releases Automation (For Your Projects & BinScope Itself)
+## Verified Performance Benchmarks
 
-1. **For your own repositories:** Copy [`examples/release-audit-workflow.yml`](examples/release-audit-workflow.yml) into `.github/workflows/release-audit.yml` in any project. Every time you publish a GitHub Release, BinScope automatically downloads your release binaries, verifies them with `binscope release`, and attaches `SHA256SUMS.txt`, `release-audit.md`, `release-audit.html`, and `release-audit.sarif` directly to your Release page.
-2. **In CI pipelines via GitHub Action:**
+Measured on Windows 11 (`Python 3.12.10`, 8 CPUs) over a 24-artifact mixed corpus (`PE`, `ELF`, `APK`, `ASAR`; 4 unique SHA-256 artifacts replicated 6x each — full methodology in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):
 
-```yaml
-- name: Audit Release Binary
-  uses: JaswanthCodeHub/binscope@main
-  with:
-    mode: scan
-    target: dist/my-app.exe
-    format: sarif
-    output: binscope.sarif
-    fail-on: high
-```
-
-3. **BinScope's own releases:** Every `v*` tag pushed to this repository triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), running the full test suite, building `.whl` and `.tar.gz` distributions, auditing `dist/` with `binscope release`, and publishing verified assets to [GitHub Releases](https://github.com/JaswanthCodeHub/binscope/releases).
+| Scenario | Wall Time (s) | Throughput (files/s) | Peak Python Heap (KiB) |
+|---|---|---|---|
+| Cold Scan (`low`, 1 worker, no cache) | 0.1088 | 220.5 | 615.2 |
+| Cold Scan (`fast`, parallel + dedup, cache write) | 0.0755 | 318.1 | 264.9 |
+| Warm Incremental Scan (`balanced`, cache hit) | 0.0210 | 1141.1 | - |
+| SARIF + HTML Report Generation (24 reports) | 0.0063 | 3819.6 | - |
 
 ---
 
-## Tests & Contributing
+## Security Limitations
 
-```bash
-python -m unittest discover -s tests -v
-```
+- **Static inspection only:** Packed or encrypted runtime payloads require unpacking or dynamic/manual analysis (e.g., Ghidra, JADX, or REA).
+- **OS signature root stores:** Full Windows `WinVerifyTrust` or macOS `codesign` root-chain validation requires running on that OS; cross-platform hosts verify file/CodeDirectory/PKCS#7 digests cleanly and report `verification_unavailable` when the OS trust store is absent.
+- **Offline CVE scope:** Built-in `offline_cves.json` covers a curated advisory dataset unless supplemented with `--cve-db` or explicit opt-in `--online-osv`.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for guidelines and responsible disclosure.
+Read full details in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
+---
+
+## Ecosystem, Docs & Roadmap
+
+- **Role Guides:** [docs/GUIDES.md](docs/GUIDES.md) · **API & SDK:** [docs/API.md](docs/API.md) · **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **CI/CD Templates:** [action.yml](action.yml), [examples/release-audit-workflow.yml](examples/release-audit-workflow.yml), [examples/gitlab-ci.yml](examples/gitlab-ci.yml), [.pre-commit-hooks.yaml](.pre-commit-hooks.yaml)
+- **IDE Integration:** [VS Code Extension](integrations/vscode/README.md) · **Container:** [Dockerfile](Dockerfile)
+- **Governance:** [SECURITY.md](SECURITY.md) · [SUPPORT.md](SUPPORT.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
+
+### Roadmap (`v1.0+`)
+- Publish signed releases to PyPI via Trusted Publishing (`pypa/gh-action-pypi-publish`)
+- Automated NVD/OSV offline advisory bundle updater CLI (`binscope update-db`)
+- Expanded DWARF debug symbol & `.note.gnu.build-id` ELF analysis
 
 ## License
 
