@@ -10,6 +10,7 @@ from typing import Sequence
 
 from binscope import __version__
 from binscope.cache import ScanCache
+from binscope.dashboard.server import create_dashboard_server
 from binscope.diff import diff_reports
 from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
@@ -267,6 +268,30 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - interactive server loop
+    import webbrowser
+
+    server, token = create_dashboard_server(
+        host=args.host,
+        port=args.port,
+        db_path=args.db_path,
+        auth_token=args.auth_token,
+    )
+    url = f"http://{args.host}:{server.server_port}/"
+    print(f"BinScope Dashboard running at {url} (Ctrl+C to stop)")
+    if token:
+        print(f"Non-loopback bind authentication enabled. Bearer token: {token}")
+    if args.open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="binscope",
@@ -398,6 +423,14 @@ def build_parser() -> argparse.ArgumentParser:
     cache_p = sub.add_parser("clear-cache", help="Clear cached scan results")
     cache_p.add_argument("--cache-dir", help="Custom cache directory")
     cache_p.set_defaults(func=lambda a: (print(f"Cleared {ScanCache(cache_dir=a.cache_dir).clear()} cached report(s).") or 0))
+
+    dash_p = sub.add_parser("dashboard", help="Launch local-first web security dashboard (127.0.0.1 by default)")
+    dash_p.add_argument("--host", default="127.0.0.1", help="Bind address (non-loopback enforces bearer token auth)")
+    dash_p.add_argument("--port", type=int, default=8420, help="HTTP port")
+    dash_p.add_argument("--db-path", help="Custom SQLite report store path")
+    dash_p.add_argument("--auth-token", help="Bearer token required when binding non-loopback")
+    dash_p.add_argument("--open-browser", action="store_true", help="Open dashboard URL in default browser")
+    dash_p.set_defaults(func=_cmd_dashboard)
 
     return parser
 
