@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Sequence
 
 from binscope import __version__
+from binscope.analyzers.indicators import load_binary_file
 from binscope.cache import ScanCache
 from binscope.dashboard.server import create_dashboard_server
 from binscope.diff import diff_reports
@@ -16,6 +17,7 @@ from binscope.engine import analyze_file, scan_directory
 from binscope.integrations.rea import build_rea_followup_plan
 from binscope.intelligence import evaluate_policy, explain_report, load_policy
 from binscope.models import SEVERITY_ORDER
+from binscope.perf import get_resource_profile
 from binscope.release import _combined_sarif, build_release_bundle
 from binscope.reporters.csv_report import render_dir_csv, render_scan_csv
 from binscope.reporters.html_report import render_diff_html, render_scan_html
@@ -164,6 +166,7 @@ def _cmd_scan_dir(args: argparse.Namespace) -> int:
         timeout_seconds=getattr(args, "timeout", None),
         progress_cb=_progress if getattr(args, "progress", False) else None,
         json_logs=getattr(args, "log_json", False),
+        isolated_workers=getattr(args, "isolated_workers", False),
     )
     if args.format == "json":
         rendered = json.dumps([r.to_dict() for r in reports], indent=2)
@@ -270,9 +273,12 @@ def _cmd_release(args: argparse.Namespace) -> int:
 
 def _cmd_verify(args: argparse.Namespace) -> int:
     p = Path(args.target)
+    if p.is_symlink():
+        raise ValueError(f"Refusing symbolic link target '{p.name}'")
     if not p.is_file():
         raise FileNotFoundError(f"Target not found: {p}")
-    data = p.read_bytes()
+    profile = get_resource_profile("balanced")
+    data = load_binary_file(p, max_bytes=profile.max_file_bytes)
     atype = detect_artifact_type(p, data)
     sig = verify_artifact_signature(
         data,
@@ -314,6 +320,8 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - inter
         port=args.port,
         db_path=args.db_path,
         auth_token=args.auth_token,
+        allowed_roots=getattr(args, "allowed_root", None) or None,
+        allow_local_paths=getattr(args, "allow_local_paths", None),
     )
     url = f"http://{args.host}:{server.server_port}/"
     print(f"BinScope Dashboard running at {url} (Ctrl+C to stop)")
@@ -416,6 +424,11 @@ def build_parser() -> argparse.ArgumentParser:
     dir_p.add_argument("--progress", action="store_true", help="Print scan progress to stderr")
     dir_p.add_argument("--log-json", action="store_true", help="Emit structured JSON log events")
     dir_p.add_argument(
+        "--isolated-workers",
+        action="store_true",
+        help="Run batch parsers in isolated worker processes instead of threads",
+    )
+    dir_p.add_argument(
         "--fail-on",
         choices=["critical", "high", "medium", "low"],
         help="Exit with code 2 if any artifact finding meets or exceeds severity threshold",
@@ -473,6 +486,17 @@ def build_parser() -> argparse.ArgumentParser:
     dash_p.add_argument("--port", type=int, default=8420, help="HTTP port")
     dash_p.add_argument("--db-path", help="Custom SQLite report store path")
     dash_p.add_argument("--auth-token", help="Bearer token required when binding non-loopback")
+    dash_p.add_argument(
+        "--allowed-root",
+        action="append",
+        help="Restrict local path scans to directory root(s) (repeatable)",
+    )
+    dash_p.add_argument(
+        "--allow-local-paths",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable/disable host filesystem scanning endpoints on dashboard API",
+    )
     dash_p.add_argument("--open-browser", action="store_true", help="Open dashboard URL in default browser")
     dash_p.set_defaults(func=_cmd_dashboard)
 

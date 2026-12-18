@@ -2,6 +2,15 @@
 
 All notable changes to **BinScope** are documented in this file.
 
+## [1.1.0] - 2026-12-18
+
+### Security & Hardening
+- **YARA Evaluator Hardening (`yara_engine.py`):** Replaced `eval()` condition evaluation with a bounded recursive-descent parser (`_YaraConditionParser`) enforcing depth and token limits (`BS-SEC-001`).
+- **XML Security (`analyzers/apk.py`):** Migrated plaintext `AndroidManifest.xml` parsing to `defusedxml` and blocked `<!DOCTYPE` / `<!ENTITY` payloads against XXE and entity-expansion attacks (`BS-SEC-002`).
+- **Dashboard & REST API Hardening (`dashboard/server.py`, `storage.py`):** Added loopback `Host` (DNS-rebinding) validation, `Origin`/`Referer` CSRF protection, strict `application/json` body enforcement (`415`), `CSP`/`X-Frame-Options: DENY`/`Referrer-Policy` headers, `Content-Disposition` filename sanitization, configurable `--allowed-root` / `--allow-local-paths` filesystem sandboxing, and settings value validation (`BS-SEC-003`, `BS-SEC-004`).
+- **Worker & Parser Isolation (`engine.py`, `verify.py`, `safety.py`):** Added `--isolated-workers` (`ProcessPoolExecutor`), batch scan partial-failure recovery so one malformed file cannot abort a directory scan, default symlink rejection on direct scans, streaming SHA-256 in release bundling, hardened `ZipFile` handling (`NotImplementedError`/CRC/negative-seek recovery discovered via mutation fuzzing), hardened `codesign` argument delimiters (`--`), and switched OSV opt-in client to direct `http.client.HTTPSConnection` (`BS-SEC-005`–`BS-SEC-010`).
+- **CI Security Gates:** Added `ruff check src tests` and `bandit -r src --severity-level medium` enforcement in `.github/workflows/security.yml`, alongside `docs/SECURITY_REMEDIATION_REPORT.md`.
+
 ## [1.0.0] - 2026-12-18
 
 ### Added

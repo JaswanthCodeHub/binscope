@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 from pathlib import Path
@@ -10,8 +9,9 @@ from typing import Any
 
 from binscope import __version__
 from binscope.diff import diff_reports
-from binscope.engine import analyze_file, scan_directory
+from binscope.engine import scan_directory
 from binscope.models import SEVERITY_ORDER, ArtifactReport, DiffReport
+from binscope.perf import stream_file_hashes
 from binscope.reporters.html_report import render_scan_html
 from binscope.reporters.markdown import render_diff_markdown
 from binscope.reporters.sarif import SARIF_SCHEMA, SEVERITY_TO_SARIF_LEVEL
@@ -107,15 +107,15 @@ def build_release_bundle(
 
     reports = scan_directory(t_root, rules_path=rules_path, max_files=max_files)
 
-    # Also include SHA256SUMS for every non-hidden regular file in target_dir (e.g. .tar.gz + binaries)
+    # Also include SHA256SUMS for every non-hidden regular non-symlink file via streaming hash
     checksum_lines: list[str] = []
     for file_path in sorted(t_root.rglob("*")):
-        if not file_path.is_file():
+        if not file_path.is_file() or file_path.is_symlink():
             continue
         rel = str(file_path.relative_to(t_root)).replace("\\", "/")
         if rel == "SHA256SUMS.txt":
             continue
-        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        digest, _md5, _size = stream_file_hashes(file_path)
         checksum_lines.append(f"{digest}  {rel}")
 
     checksum_path = out_root / "SHA256SUMS.txt"

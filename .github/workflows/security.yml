@@ -25,6 +25,14 @@ jobs:
           pip install -e ".[dev]"
           python -m build
 
+      - name: Run Ruff security & static analysis rules
+        run: python -m ruff check src tests
+
+      - name: Run Bandit SAST gate (fail on Medium or High severity)
+        run: |
+          python -m bandit -r src --severity-level medium -f txt
+          python -m bandit -r src -f txt --exit-zero
+
       - name: Self-audit built package with BinScope
         run: |
           binscope release dist --output-dir self-audit-bundle --fail-on high

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import struct
-from typing import Any
 
 from binscope.analyzers.indicators import scan_indicators
 from binscope.models import ArtifactReport, HardeningSummary, ImportEntry, SectionInfo

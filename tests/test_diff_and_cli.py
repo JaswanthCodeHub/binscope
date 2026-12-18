@@ -15,7 +15,7 @@ from binscope.diff import diff_reports
 from binscope.engine import analyze_bytes
 from binscope.reporters.html_report import render_diff_html, render_scan_html
 from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
-from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
+from binscope.reporters.sarif import render_diff_sarif
 from tests.fixtures import build_apk_fixture, build_elf64_fixture, build_pe64_fixture
 
 

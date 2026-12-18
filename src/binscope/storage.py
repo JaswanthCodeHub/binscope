@@ -149,11 +149,28 @@ class ReportStore:
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, str]:
         allowed = {"retention_days", "theme", "default_profile"}
+        valid_themes = {"dark", "light"}
+        valid_profiles = {"low", "balanced", "fast"}
         with self._connect() as conn:
             for k, v in updates.items():
-                if k in allowed:
-                    conn.execute(
-                        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (k, str(v)),
-                    )
+                if k not in allowed:
+                    continue
+                val_str = str(v).strip()
+                if k == "retention_days":
+                    days = int(val_str)
+                    if days < 0 or days > 3650:
+                        raise ValueError("retention_days must be between 0 and 3650")
+                    val_str = str(days)
+                elif k == "theme":
+                    val_str = val_str.lower()
+                    if val_str not in valid_themes:
+                        raise ValueError(f"theme must be one of: {', '.join(sorted(valid_themes))}")
+                elif k == "default_profile":
+                    val_str = val_str.lower()
+                    if val_str not in valid_profiles:
+                        raise ValueError(f"default_profile must be one of: {', '.join(sorted(valid_profiles))}")
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (k, val_str),
+                )
         return self.get_settings()

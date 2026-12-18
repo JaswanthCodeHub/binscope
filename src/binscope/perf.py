@@ -62,7 +62,7 @@ def get_resource_profile(name: str = "balanced") -> ResourceProfile:
 def stream_file_hashes(path: str | Path, chunk_size: int = CHUNK_SIZE) -> tuple[str, str, int]:
     """Compute (sha256, md5, byte_size) via 64 KiB streaming reads without buffering entire file."""
     sha = hashlib.sha256()
-    md5 = hashlib.md5()
+    md5 = hashlib.md5(usedforsecurity=False)
     total = 0
     with Path(path).open("rb") as fh:
         while True:

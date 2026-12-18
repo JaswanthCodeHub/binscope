@@ -8,6 +8,7 @@ import json
 import math
 import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 MACHO_MAGICS = {
@@ -50,8 +51,8 @@ EXTENSION_EXPECTED_TYPES: dict[str, set[str]] = {
 
 
 def compute_hashes(data: bytes) -> tuple[str, str]:
-    """Return (sha256, md5) hex digests for the byte buffer."""
-    return hashlib.sha256(data).hexdigest(), hashlib.md5(data).hexdigest()
+    """Return (sha256, md5) hex digests for the byte buffer (MD5 flagged non-security lookup only)."""
+    return hashlib.sha256(data).hexdigest(), hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
 def shannon_entropy(data: bytes) -> float:
@@ -167,7 +168,7 @@ def detect_artifact_type(path: str | Path, data: bytes) -> str:
                 if suffix == ".whl":
                     return "whl"
                 return "zip"
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, NotImplementedError, zlib.error, struct.error, ValueError, OSError):
             pass
 
     if suffix == ".asar" and is_valid_asar_header(data):

@@ -117,12 +117,17 @@ def check_zip_member_metadata(info: zipfile.ZipInfo, budget: ArchiveBudget) -> b
 
 
 def read_zip_member_safely(zf: zipfile.ZipFile, info: zipfile.ZipInfo, budget: ArchiveBudget) -> bytes | None:
-    """Stream-read a ZIP member with hard uncompressed byte limit (defends against lying ZIP headers)."""
+    """Stream-read a ZIP member enforcing member, cumulative, and actual compression-ratio caps."""
+    if getattr(info, "header_offset", 0) < 0:
+        budget.record_event("ARCHIVE-CORRUPT-MEMBER", info.filename, "Negative ZIP local header offset")
+        return None
     if not budget.consume(info.filename, info.file_size, info.compress_size):
         return None
+    reserved = max(0, info.file_size)
     chunks: list[bytes] = []
     total = 0
     limit = budget.max_member_bytes
+    comp_size = max(1, info.compress_size)
     try:
         with zf.open(info, "r") as stream:
             while True:
@@ -137,8 +142,26 @@ def read_zip_member_safely(zf: zipfile.ZipFile, info: zipfile.ZipInfo, budget: A
                         f"Actual uncompressed stream exceeded {limit} bytes",
                     )
                     return None
+                if total > reserved:
+                    excess = total - reserved
+                    if budget.consumed_uncompressed + excess > budget.max_cumulative_uncompressed:
+                        budget.record_event(
+                            "ARCHIVE-CUMULATIVE-LIMIT",
+                            info.filename,
+                            f"Actual uncompressed stream exceeded cumulative budget ({budget.max_cumulative_uncompressed} bytes)",
+                        )
+                        return None
+                    budget.consumed_uncompressed += excess
+                    reserved = total
+                if total >= 16384 and (total / comp_size) > budget.max_compression_ratio:
+                    budget.record_event(
+                        "ARCHIVE-COMPRESSION-BOMB",
+                        info.filename,
+                        f"Actual compression ratio {total / comp_size:.1f}:1 exceeds {budget.max_compression_ratio:.1f}:1",
+                    )
+                    return None
                 chunks.append(chunk)
-    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError, NotImplementedError, OSError) as exc:
         budget.record_event("ARCHIVE-CORRUPT-MEMBER", info.filename, f"Corrupt member stream: {exc}")
         return None
     return b"".join(chunks)
