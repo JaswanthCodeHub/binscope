@@ -33,6 +33,7 @@ from binscope.diff import diff_reports
 from binscope.engine import analyze_bytes, analyze_file, scan_directory
 from binscope.integrations.yara_engine import parse_yara_source, yara_backend_name
 from binscope.intelligence import evaluate_policy
+from binscope.plugins import PluginManager
 from binscope.reporters.csv_report import render_scan_csv
 from binscope.reporters.html_report import render_scan_html
 from binscope.reporters.markdown import render_scan_markdown
@@ -101,6 +102,7 @@ def create_dashboard_server(
     assistant: GroqSecurityAssistant | None = None,
     vuln_db_dir: str | Path | None = None,
     allow_desktop_picker: bool = False,
+    plugins_dir: str | Path | None = None,
 ) -> tuple[ThreadingHTTPServer, str | None]:
     """Create a hardened ThreadingHTTPServer with Host/Origin/CSRF, CSP, AI assistant, and path sandboxing."""
     non_local = not _is_loopback(host)
@@ -116,6 +118,7 @@ def create_dashboard_server(
 
     store = ReportStore(db_path=db_path)
     ai_assistant = assistant or GroqSecurityAssistant()
+    plugin_mgr = PluginManager(plugins_dir=plugins_dir)
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -292,6 +295,15 @@ def create_dashboard_server(
 
             if path == "/api/vulndb/status":
                 self._send_json(get_vuln_db_status(vuln_db_dir))
+                return
+
+            if path == "/api/trends":
+                qtarget = (parse_qs(parsed.query).get("target") or [None])[0]
+                self._send_json({"trends": store.get_release_trends(target_name=qtarget)})
+                return
+
+            if path == "/api/plugins":
+                self._send_json({"plugins": [p.to_dict() for p in plugin_mgr.list_plugins()]})
                 return
 
             if path == "/api/ai/status":
@@ -628,6 +640,24 @@ def create_dashboard_server(
                         evidence_ids=list(res.get("evidence_ids") or []),
                     )
                     self._send_json({"conversation_id": conv_id, **res})
+                    return
+
+                if path == "/api/plugins/enable":
+                    res = plugin_mgr.enable_plugin(str(body.get("plugin_id", "")))
+                    self._send_json(res.to_dict())
+                    return
+
+                if path == "/api/plugins/disable":
+                    res = plugin_mgr.disable_plugin(str(body.get("plugin_id", "")))
+                    self._send_json(res.to_dict())
+                    return
+
+                if path == "/api/plugins/install":
+                    if not local_paths_enabled:
+                        raise PermissionError("Local plugin install from path disabled in current server mode")
+                    resolved_dir = self._resolve_local_target(str(body.get("path", "")), expect_dir=True)
+                    res = plugin_mgr.install_local(resolved_dir)
+                    self._send_json(res.to_dict(), 201)
                     return
 
                 if path in {"/api/desktop/pick-file", "/api/desktop/pick-folder"}:

@@ -2,7 +2,7 @@
   "name": "binscope-vscode",
   "displayName": "BinScope Binary Security Auditor",
   "description": "Audit compiled binaries, APKs, ASARs, JARs, and WASM modules locally with BinScope inside VS Code.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "JaswanthCodeHub",
   "engines": {
     "vscode": "^1.85.0"
@@ -14,7 +14,9 @@
   "activationEvents": [
     "onCommand:binscope.scanFile",
     "onCommand:binscope.verifyFile",
-    "onCommand:binscope.openDashboard"
+    "onCommand:binscope.compareReleases",
+    "onCommand:binscope.openDashboard",
+    "onCommand:binscope.launchDesktop"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -28,8 +30,16 @@
         "title": "BinScope: Verify Signature"
       },
       {
+        "command": "binscope.compareReleases",
+        "title": "BinScope: Compare Two Release Artifacts"
+      },
+      {
         "command": "binscope.openDashboard",
         "title": "BinScope: Launch Local Security Dashboard"
+      },
+      {
+        "command": "binscope.launchDesktop",
+        "title": "BinScope: Launch Desktop Application"
       }
     ],
     "menus": {

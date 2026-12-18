@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BinScope DiffReport",
+  "type": "object",
+  "required": ["baseline_name", "target_name", "risk_score_delta", "hardening_regressions", "added_findings", "added_vulnerabilities", "sbom_diff"],
+  "properties": {
+    "baseline_name": { "type": "string" },
+    "target_name": { "type": "string" },
+    "risk_score_delta": { "type": "integer" },
+    "hardening_regressions": { "type": "array", "items": { "type": "string" } },
+    "added_findings": { "type": "array" },
+    "added_vulnerabilities": { "type": "array" },
+    "sbom_diff": {
+      "type": "object",
+      "required": ["added_components", "removed_components", "changed_versions"]
+    }
+  }
+}

@@ -2,6 +2,16 @@
 
 All notable changes to **BinScope** are documented in this file.
 
+## [1.4.0] - 2026-12-18
+
+### Added & Enhanced
+- **Extended Release Security Gates & Historical Trends (`intelligence.py`, `storage.py`):** Added policy checks for `require_sbom`, `require_fresh_db_days`, `blocked_purls`, `block_kev_cves`, `block_high_cves`, `block_incomplete_scans`, `require_hardening`, and `block_new_secrets`, plus `ReportStore.get_release_trends()` and `GET /api/trends`.
+- **Validated & Permission-Scoped Plugin Ecosystem (`src/binscope/plugins/`, CLI `binscope plugin`, Dashboard Page 16):**
+  - Added SHA-256 entrypoint digest verification, disabled-by-default installation quarantine, relative-path & symlink barriers, permission allowlists, isolated error boundaries, and hard Groq-only AI policy checks blocking non-Groq AI providers.
+  - Added sample rule plugin (`examples/plugins/sample_banner_rule/`) and `docs/PLUGIN_DEVELOPMENT.md`.
+- **Read-Only Workspace-Scoped MCP Server (`src/binscope/mcp_server.py`, `binscope mcp`):** Pure-Python JSON-RPC 2.0 stdio MCP server exposing 6 read-only tools (`binscope_scan`, `binscope_inspect_metadata`, `binscope_compare_releases`, `binscope_generate_sbom`, `binscope_verify_signature`, `binscope_explain_report`) with strict directory/symlink enforcement.
+- **Developer Ecosystem, Formal Schemas & PyPI Prep:** Added formal JSON Schemas (`docs/schemas/`), Jenkins (`examples/ci/Jenkinsfile`) and Azure Pipelines (`examples/ci/azure-pipelines.yml`) templates, VS Code release-comparison & desktop commands, and OIDC PyPI Trusted Publishing workflow (`.github/workflows/pypi-publish.yml`). Note: checked `https://pypi.org/pypi/binscope/json` (HTTP 404 — package name available; publishing requires repository owner PyPI Trusted Publishing enrollment).
+
 ## [1.3.0] - 2026-12-18
 
 ### Added & Enhanced

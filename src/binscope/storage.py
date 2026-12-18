@@ -286,3 +286,25 @@ class ReportStore:
             who = "User" if m["role"] == "user" else f"Assistant ({m.get('mode') or m.get('model') or 'offline'})"
             lines.extend([f"## {who}", "", m["content"], ""])
         return "\n".join(lines)
+
+    def get_release_trends(self, target_name: str | None = None, *, limit: int = 30) -> list[dict[str, Any]]:
+        """Return chronological scan trend series with risk/finding deltas across consecutive builds."""
+        query = (
+            "SELECT id, created_at, target_name, artifact_type, risk_score, max_severity, "
+            "signature_status, finding_count, vuln_count FROM reports "
+        )
+        params: list[Any] = []
+        if target_name:
+            query += "WHERE target_name = ? "
+            params.append(target_name)
+        query += "ORDER BY id ASC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = [dict(r) for r in conn.execute(query, params).fetchall()]
+        prev_risk: dict[str, int] = {}
+        for row in rows:
+            tname = row["target_name"]
+            prev = prev_risk.get(tname)
+            row["risk_delta"] = 0 if prev is None else row["risk_score"] - prev
+            prev_risk[tname] = row["risk_score"]
+        return rows
