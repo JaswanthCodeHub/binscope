@@ -560,7 +560,7 @@ class Phase11VerifyAndEdgeTests(unittest.TestCase):
             ):
                 fake_wt = SimpleNamespace(WinVerifyTrust=lambda *_a: code_val)
                 fake_windll = SimpleNamespace(wintrust=fake_wt)
-                with patch("ctypes.windll", fake_windll, create=True):
+                with patch("binscope.verify.sys.platform", "win32"), patch("ctypes.windll", fake_windll, create=True):
                     st, _detail = _windows_wintrust_verify(pe_path)
                     self.assertEqual(st, exp_st)
 

@@ -170,7 +170,7 @@ class Phase11DeepBranchTests(unittest.TestCase):
                 (0x800B0100, "unsigned"),
                 (0x12345678, "untrusted"),
             ]:
-                with patch("ctypes.windll") as mock_dll:
+                with patch("ctypes.windll", create=True) as mock_dll:
                     mock_dll.wintrust.WinVerifyTrust.return_value = rc_val
                     st, _msg = _windows_wintrust_verify("fake.exe")
                     self.assertEqual(st, exp)
