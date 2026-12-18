@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "binscope"
-version = "1.0.0"
+version = "1.1.0"
 description = "Open-source binary supply-chain, capability, and release-diff auditor for PE, ELF, Mach-O, Electron ASAR, and Android APK artifacts."
 readme = "README.md"
 license = "MIT"
@@ -25,7 +25,7 @@ keywords = [
     "asar"
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
@@ -39,12 +39,15 @@ classifiers = [
 dependencies = [
     "PyYAML>=6.0",
     "cryptography>=41.0",
+    "defusedxml>=0.7.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "jsonschema>=4.0",
+    "ruff>=0.4",
+    "bandit>=1.7",
 ]
 
 [project.scripts]
@@ -56,3 +59,10 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "S"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S106", "S108", "S310", "S311"]

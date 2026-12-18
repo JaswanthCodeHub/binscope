@@ -5,9 +5,13 @@ from __future__ import annotations
 import io
 import re
 import struct
-import xml.etree.ElementTree as ET
 import zipfile
-from typing import Any, Callable
+import zlib
+from collections.abc import Callable
+from typing import Any
+
+from defusedxml import ElementTree as SafeET
+from defusedxml.common import DefusedXmlException
 
 from binscope.analyzers.indicators import scan_indicators
 from binscope.models import (
@@ -130,9 +134,12 @@ def _extract_manifest_from_plaintext_xml(raw: bytes) -> dict[str, Any]:
         "uses_cleartext_traffic": None,
         "exported_components": [],
     }
+    raw_upper = raw.upper()
+    if b"<!DOCTYPE" in raw_upper or b"<!ENTITY" in raw_upper:
+        return meta
     try:
-        root = ET.fromstring(raw.decode("utf-8", errors="replace"))
-    except ET.ParseError:
+        root = SafeET.fromstring(raw.decode("utf-8", errors="replace"))
+    except (DefusedXmlException, SafeET.ParseError, ValueError):
         return meta
 
     android_ns = "{http://schemas.android.com/apk/res/android}"
@@ -309,7 +316,7 @@ def analyze_apk_or_zip(
     active_budget = budget or ArchiveBudget()
     try:
         zf = zipfile.ZipFile(io.BytesIO(data), "r")
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, NotImplementedError, zlib.error, struct.error, ValueError, OSError) as exc:
         report.warnings.append(f"Corrupt ZIP/APK container: {exc}")
         return report
 

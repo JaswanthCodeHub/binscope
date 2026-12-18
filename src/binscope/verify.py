@@ -12,9 +12,9 @@ import struct
 import subprocess
 import sys
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -23,7 +23,6 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.serialization import pkcs7
 
 from binscope.models import SignatureVerification
-from binscope.utils import safe_slice
 
 CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
 CSMAGIC_CODEDIRECTORY = 0xFADE0C02
@@ -223,8 +222,14 @@ def verify_pe_signature(data: bytes, target_path: str | Path | None = None) -> S
             scheme="authenticode",
             details=f"Unsupported WIN_CERTIFICATE type {win_type}",
         )
+    if win_len < 8 or sec_off + win_len > len(data):
+        return SignatureVerification(
+            status="invalid",
+            scheme="authenticode",
+            details="Authenticode WIN_CERTIFICATE length is truncated or overflows file size",
+        )
 
-    der_end = min(len(data), sec_off + win_len)
+    der_end = sec_off + win_len
     pkcs7_der = _trim_asn1_tlv(data[sec_off + 8 : der_end])
     if len(pkcs7_der) < 16:
         return SignatureVerification(status="invalid", scheme="authenticode", details="Empty or truncated PKCS#7 certificate blob")
@@ -398,12 +403,15 @@ def verify_macho_signature(data: bytes, target_path: str | Path | None = None) -
             details="Ad-hoc Mach-O code signature (no CA-backed developer certificate)",
         )
 
-    if target_path and sys.platform == "darwin" and shutil.which("codesign"):
-        proc = subprocess.run(
-            ["codesign", "--verify", "--strict", str(target_path)],
+    codesign_bin = shutil.which("codesign")
+    if target_path and sys.platform == "darwin" and codesign_bin and Path(codesign_bin).is_file():
+        resolved_target = str(Path(target_path).resolve())
+        proc = subprocess.run(  # noqa: S603 - fixed system codesign binary with "--" argument terminator
+            [codesign_bin, "--verify", "--strict", "--", resolved_target],
             capture_output=True,
             text=True,
             timeout=10,
+            shell=False,
         )
         if proc.returncode == 0:
             return SignatureVerification(
@@ -431,12 +439,34 @@ def verify_macho_signature(data: bytes, target_path: str | Path | None = None) -
     )
 
 
+def _safe_zip_entry_bytes(zf: zipfile.ZipFile, entry_name: str, max_bytes: int = 4 * 1024 * 1024) -> bytes | None:
+    """Safely read a bounded ZIP member without crashing on bad CRC/zlib/password errors."""
+    try:
+        info = zf.getinfo(entry_name)
+        if info.file_size > max_bytes:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        with zf.open(info, "r") as stream:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+        return b"".join(chunks)
+    except (KeyError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError, NotImplementedError, OSError):
+        return None
+
+
 def verify_zip_signed_container(data: bytes, scheme_kind: str) -> SignatureVerification:
     """Verify APK (v1 SF/MANIFEST + v2 block) or JAR (SF/MANIFEST + PKCS#7) signature integrity."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(data), "r")
-    except zipfile.BadZipFile:
-        return SignatureVerification(status="invalid", scheme=scheme_kind, details="Corrupt ZIP container")
+    except (zipfile.BadZipFile, NotImplementedError, zlib.error, struct.error, OSError):
+        return SignatureVerification(status="invalid", scheme=scheme_kind, details="Corrupt or unsupported ZIP container")
 
     with zf:
         names = set(zf.namelist())
@@ -468,7 +498,13 @@ def verify_zip_signed_container(data: bytes, scheme_kind: str) -> SignatureVerif
         signer = ""
         issuer = ""
         if cert_names:
-            cert_bytes = zf.read(cert_names[0])
+            cert_bytes = _safe_zip_entry_bytes(zf, cert_names[0])
+            if cert_bytes is None:
+                return SignatureVerification(
+                    status="invalid",
+                    scheme=f"{scheme_kind}_v1",
+                    details=f"Corrupt or oversized META-INF certificate ({cert_names[0]})",
+                )
             try:
                 certs = pkcs7.load_der_pkcs7_certificates(cert_bytes)
                 if certs:
@@ -482,8 +518,17 @@ def verify_zip_signed_container(data: bytes, scheme_kind: str) -> SignatureVerif
                 )
 
         if sf_names and "META-INF/MANIFEST.MF" in names:
-            mf_bytes = zf.read("META-INF/MANIFEST.MF")
-            sf_text = zf.read(sf_names[0]).decode("utf-8", errors="replace")
+            mf_bytes = _safe_zip_entry_bytes(zf, "META-INF/MANIFEST.MF")
+            sf_bytes = _safe_zip_entry_bytes(zf, sf_names[0])
+            if mf_bytes is None or sf_bytes is None:
+                return SignatureVerification(
+                    status="invalid",
+                    scheme=f"{scheme_kind}_v1",
+                    signer=signer,
+                    issuer=issuer,
+                    details="Corrupt or oversized META-INF manifest/signature entry",
+                )
+            sf_text = sf_bytes.decode("utf-8", errors="replace")
             m = re.search(r"SHA-256-Digest-Manifest:\s*([A-Za-z0-9+/=]+)", sf_text)
             if m:
                 expected_b64 = m.group(1).strip()

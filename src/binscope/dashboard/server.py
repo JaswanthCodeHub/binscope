@@ -6,6 +6,7 @@ import base64
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,15 +29,50 @@ from binscope.serialization import report_from_dict
 from binscope.storage import ReportStore
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'"
+)
 
 
+def _is_unspecified(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
 def _is_loopback(host: str) -> bool:
-    if host.lower() in {"localhost", "127.0.0.1", "::1"}:
+    if host.lower() in _LOOPBACK_HOSTS:
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _extract_host_only(host_header: str) -> str:
+    h = host_header.strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        return h[1:end] if end != -1 else h
+    if h.count(":") == 1:
+        return h.split(":", 1)[0]
+    return h
+
+
+def _safe_header_filename(name: str) -> str:
+    base = Path(name).name.replace("\r", "_").replace("\n", "_")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip(".")
+    return (cleaned or "artifact")[:120]
+
+
+class _UnsupportedMediaTypeError(ValueError):
+    """Raised when POST bodies do not declare application/json content-type."""
 
 
 def create_dashboard_server(
@@ -45,12 +81,20 @@ def create_dashboard_server(
     *,
     db_path: str | Path | None = None,
     auth_token: str | None = None,
+    allowed_roots: list[str | Path] | None = None,
+    allow_local_paths: bool | None = None,
 ) -> tuple[ThreadingHTTPServer, str | None]:
-    """Create a ThreadingHTTPServer bound to host:port, enforcing auth token for non-loopback binds."""
+    """Create a hardened ThreadingHTTPServer with Host/Origin/CSRF, CSP, and path sandboxing."""
     non_local = not _is_loopback(host)
     required_token = auth_token
     if non_local and not required_token:
         required_token = secrets.token_urlsafe(24)
+
+    local_paths_enabled = (not non_local) if allow_local_paths is None else bool(allow_local_paths)
+    resolved_roots = [Path(r).resolve() for r in (allowed_roots or [])]
+    allowed_bind_hosts = set(_LOOPBACK_HOSTS) | {host.lower()}
+    if non_local and _is_unspecified(host):
+        allowed_bind_hosts = set()  # Accept any Host header when explicitly bound unspecified, relying on bearer token
 
     store = ReportStore(db_path=db_path)
 
@@ -58,12 +102,36 @@ def create_dashboard_server(
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+        def _send_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", _CSP_HEADER)
+
+        def _drain_small_body(self) -> None:
+            if getattr(self, "_body_consumed", False):
+                self.close_connection = True
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                length = 0
+            if 0 < length <= 65536:
+                self._body_consumed = True
+                self.rfile.read(length)
+            self.close_connection = True
+
         def _send_json(self, payload: Any, status: int = 200) -> None:
+            if status >= 400:
+                self._drain_small_body()
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
+            if status >= 400:
+                self.send_header("Connection", "close")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(body)
 
@@ -72,11 +140,39 @@ def create_dashboard_server(
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_security_headers()
             if filename:
-                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                safe_fname = _safe_header_filename(filename)
+                self.send_header("Content-Disposition", f'attachment; filename="{safe_fname}"')
             self.end_headers()
             self.wfile.write(body)
+
+        def _check_host_and_origin(self, *, mutating: bool = False) -> bool:
+            host_hdr = self.headers.get("Host", "")
+            req_host = _extract_host_only(host_hdr) if host_hdr else ""
+            if allowed_bind_hosts and req_host and req_host not in allowed_bind_hosts:
+                self._send_json({"error": "Forbidden: disallowed Host header (DNS rebinding guard)"}, HTTPStatus.FORBIDDEN)
+                return False
+
+            if mutating:
+                origin_hdr = self.headers.get("Origin", "") or self.headers.get("Referer", "")
+                if origin_hdr:
+                    parsed_orig = urlparse(origin_hdr)
+                    orig_host = (parsed_orig.hostname or "").lower()
+                    if parsed_orig.scheme not in {"http", "https"}:
+                        self._send_json({"error": "Forbidden: unsupported request Origin scheme"}, HTTPStatus.FORBIDDEN)
+                        return False
+                    if allowed_bind_hosts:
+                        if orig_host not in allowed_bind_hosts:
+                            self._send_json({"error": "Forbidden: cross-origin mutation blocked"}, HTTPStatus.FORBIDDEN)
+                            return False
+                        if req_host and parsed_orig.port and f":{parsed_orig.port}" in host_hdr and parsed_orig.netloc.lower() != host_hdr.lower():
+                            self._send_json({"error": "Forbidden: origin port mismatch"}, HTTPStatus.FORBIDDEN)
+                            return False
+                    elif req_host and parsed_orig.netloc.lower() != host_hdr.lower():
+                        self._send_json({"error": "Forbidden: cross-origin mutation blocked"}, HTTPStatus.FORBIDDEN)
+                        return False
+            return True
 
         def _check_auth(self) -> bool:
             if not required_token:
@@ -89,16 +185,43 @@ def create_dashboard_server(
             return True
 
         def _read_json_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or 0)
+            ctype = (self.headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                raise _UnsupportedMediaTypeError("Content-Type must be application/json")
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header") from exc
             if length <= 0 or length > MAX_UPLOAD_BYTES * 2:
                 raise ValueError("Invalid or oversized request body")
+            self._body_consumed = True
             raw = self.rfile.read(length)
             parsed = json.loads(raw.decode("utf-8"))
             if not isinstance(parsed, dict):
                 raise ValueError("Request body must be a JSON object")
             return parsed
 
+        def _resolve_local_target(self, raw_path: str, *, expect_dir: bool = False) -> Path:
+            if not local_paths_enabled:
+                raise PermissionError("Local host filesystem scanning is disabled; upload bytes with 'content_base64'")
+            cleaned = str(raw_path).strip()
+            if not cleaned or "\x00" in cleaned:
+                raise ValueError("Invalid filesystem path")
+            cand = Path(cleaned)
+            if cand.is_symlink():
+                raise PermissionError(f"Refusing symbolic link path '{cand.name}'")
+            resolved = cand.resolve()
+            if resolved_roots and not any(resolved == root or resolved.is_relative_to(root) for root in resolved_roots):
+                raise PermissionError("Target path is outside allowed dashboard root boundaries")
+            if expect_dir and not resolved.is_dir():
+                raise FileNotFoundError(f"Directory not found: {resolved}")
+            if not expect_dir and not resolved.is_file():
+                raise FileNotFoundError(f"Artifact not found: {resolved}")
+            return resolved
+
         def do_GET(self) -> None:  # noqa: N802
+            if not self._check_host_and_origin(mutating=False):
+                return
             parsed = urlparse(self.path)
             path = parsed.path
 
@@ -157,6 +280,8 @@ def create_dashboard_server(
             self._send_json({"error": "Not found"}, 404)
 
         def do_DELETE(self) -> None:  # noqa: N802
+            if not self._check_host_and_origin(mutating=True):
+                return
             if not self._check_auth():
                 return
             parts = [p for p in urlparse(self.path).path.split("/") if p]
@@ -172,11 +297,16 @@ def create_dashboard_server(
             self._send_json({"error": "Not found"}, 404)
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._check_host_and_origin(mutating=True):
+                return
             if not self._check_auth():
                 return
             path = urlparse(self.path).path
             try:
                 body = self._read_json_body()
+            except _UnsupportedMediaTypeError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                return
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 400)
                 return
@@ -188,10 +318,11 @@ def create_dashboard_server(
                         if len(raw) > MAX_UPLOAD_BYTES:
                             self._send_json({"error": "Uploaded file exceeds 32 MiB dashboard limit"}, 413)
                             return
-                        fname = Path(str(body.get("filename", "uploaded.bin"))).name
+                        fname = _safe_header_filename(str(body.get("filename", "uploaded.bin")))
                         rep = analyze_bytes(raw, fname)
                     elif body.get("path"):
-                        rep = analyze_file(str(body["path"]))
+                        resolved = self._resolve_local_target(str(body["path"]), expect_dir=False)
+                        rep = analyze_file(resolved)
                     else:
                         self._send_json({"error": "Provide 'path' or 'content_base64'"}, 400)
                         return
@@ -200,9 +331,9 @@ def create_dashboard_server(
                     return
 
                 if path == "/api/scan-dir":
-                    d = str(body.get("directory", ""))
+                    resolved_dir = self._resolve_local_target(str(body.get("directory", "")), expect_dir=True)
                     prof = str(body.get("profile", "balanced"))
-                    reps = scan_directory(d, profile_name=prof, max_files=100)
+                    reps = scan_directory(resolved_dir, profile_name=prof, max_files=100)
                     ids = [store.save_report(r) for r in reps]
                     self._send_json({"count": len(reps), "ids": ids})
                     return
@@ -218,6 +349,9 @@ def create_dashboard_server(
 
                 if path == "/api/yara/validate":
                     src = str(body.get("source", ""))
+                    if len(src) > 512 * 1024:
+                        self._send_json({"error": "YARA rule source exceeds 512 KiB validation limit"}, 413)
+                        return
                     rules = parse_yara_source(src)
                     self._send_json({"valid": True, "rule_count": len(rules), "backend": yara_backend_name()})
                     return
@@ -233,6 +367,10 @@ def create_dashboard_server(
                     return
 
                 self._send_json({"error": "Not found"}, 404)
+            except PermissionError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.FORBIDDEN)
+            except FileNotFoundError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 400)
 

@@ -16,6 +16,9 @@ except ImportError:
     _yara_lib = None
 
 MAX_YARA_SCAN_BYTES = 16 * 1024 * 1024
+MAX_YARA_RULES_PER_FILE = 500
+MAX_YARA_COND_TOKENS = 512
+MAX_YARA_COND_DEPTH = 32
 
 RULE_BLOCK_RE = re.compile(
     r"rule\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z0-9_ \t]+))?\s*\{(.*?)\}",
@@ -158,55 +161,182 @@ def parse_yara_source(source: str, namespace: str = "default") -> list[ParsedYar
                 condition=cond_sec,
             )
         )
+        if len(rules) >= MAX_YARA_RULES_PER_FILE:
+            break
 
     if not rules:
         raise ValueError("No valid 'rule <Name> { ... }' blocks found in YARA source")
     return rules
 
 
-def _eval_condition(cond: str, matched_ids: set[str], all_ids: list[str], file_size: int) -> bool:
-    c = " ".join(cond.split())
-    if c == "true":
-        return True
-    if c == "false":
-        return False
-    if c == "all of them":
-        return bool(all_ids) and all(sid in matched_ids for sid in all_ids)
-    if c == "any of them":
-        return any(sid in matched_ids for sid in all_ids)
+_COND_TOKEN_RE = re.compile(
+    r"\s*(<=|>=|==|!=|<|>|\(|\)|\*|0x[0-9A-Fa-f]+|\d+|\$[A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)"
+)
 
-    m_nof = re.fullmatch(r"(\d+)\s+of\s+them", c)
-    if m_nof:
-        return len(matched_ids) >= int(m_nof.group(1))
 
-    m_prefix = re.fullmatch(r"(all|any|\d+)\s+of\s+\(\s*(\$[A-Za-z0-9_]*)\*\s*\)", c)
-    if m_prefix:
-        quant, prefix = m_prefix.group(1), m_prefix.group(2)
-        subset = [sid for sid in all_ids if sid.startswith(prefix)]
+class _YaraConditionParser:
+    """Pure-Python recursive-descent YARA boolean expression parser (no eval)."""
+
+    def __init__(self, tokens: list[str], matched_ids: set[str], all_ids: list[str], file_size: int) -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self.matched_ids = matched_ids
+        self.all_ids = all_ids
+        self.file_size = file_size
+
+    def _peek(self, offset: int = 0) -> str | None:
+        idx = self.pos + offset
+        return self.tokens[idx] if 0 <= idx < len(self.tokens) else None
+
+    def _consume(self, expected: str | None = None) -> str:
+        tok = self._peek()
+        if tok is None:
+            raise ValueError("Unexpected end of YARA condition")
+        if expected is not None and tok.lower() != expected.lower():
+            raise ValueError(f"Expected '{expected}', got '{tok}'")
+        self.pos += 1
+        return tok
+
+    def parse(self) -> bool:
+        val = bool(self._parse_or(0))
+        if self.pos != len(self.tokens):
+            raise ValueError(f"Unexpected trailing token '{self.tokens[self.pos]}'")
+        return val
+
+    def _parse_or(self, depth: int) -> Any:
+        if depth > MAX_YARA_COND_DEPTH:
+            raise ValueError("Exceeded maximum YARA condition nesting depth")
+        left = self._parse_and(depth + 1)
+        while (tok := self._peek()) is not None and tok.lower() == "or":
+            self._consume()
+            right = self._parse_and(depth + 1)
+            left = bool(left) or bool(right)
+        return left
+
+    def _parse_and(self, depth: int) -> Any:
+        if depth > MAX_YARA_COND_DEPTH:
+            raise ValueError("Exceeded maximum YARA condition nesting depth")
+        left = self._parse_not(depth + 1)
+        while (tok := self._peek()) is not None and tok.lower() == "and":
+            self._consume()
+            right = self._parse_not(depth + 1)
+            left = bool(left) and bool(right)
+        return left
+
+    def _parse_not(self, depth: int) -> Any:
+        if depth > MAX_YARA_COND_DEPTH:
+            raise ValueError("Exceeded maximum YARA condition nesting depth")
+        if (tok := self._peek()) is not None and tok.lower() == "not":
+            self._consume()
+            return not bool(self._parse_not(depth + 1))
+        return self._parse_cmp(depth + 1)
+
+    def _parse_cmp(self, depth: int) -> Any:
+        left = self._parse_primary(depth + 1)
+        op = self._peek()
+        if op in {"<", "<=", ">", ">=", "==", "!="}:
+            self._consume()
+            right = self._parse_primary(depth + 1)
+            if not isinstance(left, (int, bool)) or not isinstance(right, (int, bool)):
+                raise ValueError("Invalid comparison operands")
+            if op == "<":
+                return left < right
+            if op == "<=":
+                return left <= right
+            if op == ">":
+                return left > right
+            if op == ">=":
+                return left >= right
+            if op == "==":
+                return left == right
+            return left != right
+        return left
+
+    def _parse_quantified(self, quant_tok: str) -> bool:
+        self._consume("of")
+        nxt = self._peek()
+        if nxt is not None and nxt.lower() == "them":
+            self._consume()
+            subset = self.all_ids
+        elif nxt == "(":
+            self._consume("(")
+            prefix = self._consume()
+            if not prefix.startswith("$"):
+                raise ValueError(f"Expected '$prefix' in quantified set, got '{prefix}'")
+            if self._peek() == "*":
+                self._consume("*")
+                subset = [sid for sid in self.all_ids if sid.startswith(prefix)]
+            else:
+                subset = [sid for sid in self.all_ids if sid == prefix]
+            self._consume(")")
+        else:
+            raise ValueError(f"Unsupported quantified target '{nxt}'")
+
         if not subset:
             return False
-        hits = sum(1 for sid in subset if sid in matched_ids)
-        if quant == "all":
+        hits = sum(1 for sid in subset if sid in self.matched_ids)
+        qlow = quant_tok.lower()
+        if qlow == "all":
             return hits == len(subset)
-        if quant == "any":
+        if qlow == "any":
             return hits >= 1
-        return hits >= int(quant)
+        return hits >= int(quant_tok, 0)
 
-    # Boolean expression of $var and filesize < N
-    expr = c
-    expr = re.sub(r"\bfilesize\b", str(file_size), expr)
-    for sid in sorted(all_ids, key=len, reverse=True):
-        expr = re.sub(rf"{re.escape(sid)}\b", "True" if sid in matched_ids else "False", expr)
-    expr = re.sub(r"\bnot\b", " not ", expr)
-    expr = re.sub(r"\band\b", " and ", expr)
-    expr = re.sub(r"\bor\b", " or ", expr)
+    def _parse_primary(self, depth: int) -> Any:
+        if depth > MAX_YARA_COND_DEPTH:
+            raise ValueError("Exceeded maximum YARA condition nesting depth")
+        tok = self._peek()
+        if tok is None:
+            raise ValueError("Empty YARA condition expression")
+        low = tok.lower()
+        if tok == "(":
+            self._consume("(")
+            val = self._parse_or(depth + 1)
+            self._consume(")")
+            return val
+        if low in {"all", "any"} or (re.fullmatch(r"\d+", tok) and (self._peek(1) or "").lower() == "of"):
+            q = self._consume()
+            return self._parse_quantified(q)
+        if low == "true":
+            self._consume()
+            return True
+        if low == "false":
+            self._consume()
+            return False
+        if low == "filesize":
+            self._consume()
+            return self.file_size
+        if tok.startswith("$"):
+            self._consume()
+            return tok in self.matched_ids
+        if re.fullmatch(r"(?:0x[0-9A-Fa-f]+|\d+)", tok):
+            self._consume()
+            return int(tok, 0)
+        raise ValueError(f"Unsupported token '{tok}' in YARA condition")
 
-    # Evaluate strictly restricted boolean expression
-    allowed_names = {"True": True, "False": False}
-    if re.search(r"[A-Za-z_]+", expr.replace("True", "").replace("False", "").replace("and", "").replace("or", "").replace("not", "")):
-        return False
+
+def _tokenize_condition(cond: str) -> list[str]:
+    tokens: list[str] = []
+    pos = 0
+    while pos < len(cond):
+        m = _COND_TOKEN_RE.match(cond, pos)
+        if not m:
+            if cond[pos:].strip() == "":
+                break
+            raise ValueError(f"Invalid syntax near '{cond[pos:pos + 24]}'")
+        tokens.append(m.group(1))
+        pos = m.end()
+        if len(tokens) > MAX_YARA_COND_TOKENS:
+            raise ValueError(f"YARA condition exceeds {MAX_YARA_COND_TOKENS} tokens")
+    if not tokens:
+        raise ValueError("Empty YARA condition")
+    return tokens
+
+
+def _eval_condition(cond: str, matched_ids: set[str], all_ids: list[str], file_size: int) -> bool:
     try:
-        return bool(eval(expr, {"__builtins__": {}}, allowed_names))  # noqa: S307 - strictly validated boolean tokens only
+        tokens = _tokenize_condition(cond)
+        return _YaraConditionParser(tokens, matched_ids, all_ids, file_size).parse()
     except Exception:
         return False
 

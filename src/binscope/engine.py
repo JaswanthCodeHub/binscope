@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from binscope import __version__
 from binscope.analyzers.apk import analyze_apk_or_zip
@@ -182,9 +183,12 @@ def analyze_file(
     cache_dir: str | Path | None = None,
     display_name: str | None = None,
     suppressions_path: str | Path | None = None,
+    follow_symlinks: bool = False,
 ) -> ArtifactReport:
     """Stream-hash file, consult optional content-addressed cache, and run bounded analysis."""
     p = Path(path)
+    if p.is_symlink() and not follow_symlinks:
+        raise ValueError(f"Refusing to analyze symbolic link target '{p.name}' without follow_symlinks=True")
     if not p.is_file():
         raise FileNotFoundError(f"Artifact not found: {p}")
 
@@ -244,6 +248,38 @@ def analyze_file(
     return report
 
 
+def _build_partial_failure_report(path: Path, rel_name: str, detail: str) -> ArtifactReport:
+    """Emit a safe partial-analysis report when a single artifact fails inside a batch scan."""
+    return ArtifactReport(
+        schema_version=SCHEMA_VERSION,
+        tool_version=__version__,
+        target_path=str(path),
+        target_name=rel_name,
+        file_size=0,
+        sha256="0" * 64,
+        md5="0" * 32,
+        overall_entropy=0.0,
+        artifact_type="unknown",
+        warnings=[f"Partial analysis failure for '{rel_name}': {detail}"],
+    )
+
+
+def _isolated_scan_task(payload: dict[str, Any]) -> dict[str, Any]:
+    """Picklable top-level worker entry point for ProcessPoolExecutor isolation."""
+    rep = analyze_file(
+        payload["path"],
+        rules_path=payload["rules_path"],
+        yara_path=payload["yara_path"],
+        cve_db_path=payload["cve_db_path"],
+        profile_name=payload["profile_name"],
+        use_cache=payload["use_cache"],
+        cache_dir=payload["cache_dir"],
+        display_name=payload["rel_name"],
+        follow_symlinks=payload["follow_symlinks"],
+    )
+    return rep.to_dict()
+
+
 def scan_directory(
     dir_path: str | Path,
     rules_path: str | Path | None = None,
@@ -258,6 +294,8 @@ def scan_directory(
     controller: ScanController | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
     json_logs: bool = False,
+    isolated_workers: bool = False,
+    follow_symlinks: bool = False,
 ) -> list[ArtifactReport]:
     """Audit a directory using bounded parallel workers, content-addressed cache, and duplicate deduplication."""
     root = Path(dir_path)
@@ -319,17 +357,22 @@ def scan_directory(
         if ctrl.is_cancelled:
             return key, None
         cand_path, rel_name = item
-        rep = analyze_file(
-            cand_path,
-            rules_path=rules_path,
-            yara_path=yara_path,
-            cve_db_path=cve_db_path,
-            profile_name=profile.name,
-            use_cache=use_cache,
-            cache_dir=cache_dir,
-            display_name=rel_name,
-        )
-        return key, rep
+        try:
+            rep = analyze_file(
+                cand_path,
+                rules_path=rules_path,
+                yara_path=yara_path,
+                cve_db_path=cve_db_path,
+                profile_name=profile.name,
+                use_cache=use_cache,
+                cache_dir=cache_dir,
+                display_name=rel_name,
+                follow_symlinks=follow_symlinks,
+            )
+            return key, rep
+        except Exception as exc:
+            logger.warning("Isolated error recovering artifact '%s': %s", rel_name, exc)
+            return key, _build_partial_failure_report(cand_path, rel_name, str(exc))
 
     completed = 0
     if profile.max_workers <= 1 or len(unique_by_key) <= 1:
@@ -342,18 +385,52 @@ def scan_directory(
             completed += 1
             if progress_cb:
                 progress_cb(completed, len(unique_by_key), item[1])
+    elif isolated_workers:
+        with ProcessPoolExecutor(max_workers=profile.max_workers) as proc_pool:
+            p_futures = {}
+            for k, (cand_path, rel_name) in unique_by_key.items():
+                payload = {
+                    "path": str(cand_path),
+                    "rel_name": rel_name,
+                    "rules_path": str(rules_path) if rules_path else None,
+                    "yara_path": str(yara_path) if yara_path else None,
+                    "cve_db_path": str(cve_db_path) if cve_db_path else None,
+                    "profile_name": profile.name,
+                    "use_cache": use_cache,
+                    "cache_dir": str(cache_dir) if cache_dir else None,
+                    "follow_symlinks": follow_symlinks,
+                }
+                p_futures[proc_pool.submit(_isolated_scan_task, payload)] = (k, (cand_path, rel_name))
+            for fut in as_completed(p_futures):
+                if ctrl.is_cancelled:
+                    break
+                k, (cand_path, rel_name) = p_futures[fut]
+                try:
+                    rep = report_from_dict(fut.result(timeout=profile.per_file_timeout_seconds))
+                except Exception as exc:
+                    logger.warning("Process worker error recovering artifact '%s': %s", rel_name, exc)
+                    rep = _build_partial_failure_report(cand_path, rel_name, str(exc))
+                results_by_key[k] = rep
+                completed += 1
+                if progress_cb:
+                    progress_cb(completed, len(unique_by_key), rel_name)
     else:
         with ThreadPoolExecutor(max_workers=profile.max_workers) as pool:
             futures = {pool.submit(_scan_unique, k, v): (k, v) for k, v in unique_by_key.items()}
             for fut in as_completed(futures):
                 if ctrl.is_cancelled:
                     break
-                k, rep = fut.result()
+                k, (cand_path, rel_name) = futures[fut]
+                try:
+                    _k, rep = fut.result(timeout=profile.per_file_timeout_seconds)
+                except Exception as exc:
+                    logger.warning("Worker timeout/error recovering artifact '%s': %s", rel_name, exc)
+                    rep = _build_partial_failure_report(cand_path, rel_name, str(exc))
                 if rep is not None:
                     results_by_key[k] = rep
                 completed += 1
                 if progress_cb:
-                    progress_cb(completed, len(unique_by_key), futures[fut][1][1])
+                    progress_cb(completed, len(unique_by_key), rel_name)
 
     # Expand unique results back across any duplicate files in deterministic sorted order
     reports: list[ArtifactReport] = []

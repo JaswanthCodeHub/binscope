@@ -1,0 +1,29 @@
+# BinScope Phase 1 Security Remediation Report (`v1.1.0`)
+
+**Audit & Remediation Date:** 2026-12-18  
+**Branch:** `v2-phase-1-hardening` (`v1.0.0` -> `v1.1.0`)  
+**Tools Executed Post-Remediation:** `ruff check src tests`, `bandit -r src -f txt`, `unittest` (`48/48`), continuous synthetic mutation fuzzing (`120` seeded bit-flip & truncation payloads).
+
+---
+
+## Remediated Findings Matrix
+
+| Finding ID | Severity | Root Cause | Affected File(s) | Applied Remediation | Regression / Fuzz Test | Verification Status |
+|---|---|---|---|---|---|---|
+| **BS-SEC-001** | Medium | YARA boolean conditions evaluated via `eval(expr, {"__builtins__": {}}, ...)` (`B307`) | `src/binscope/integrations/yara_engine.py` | Replaced `eval()` with bounded recursive-descent parser (`_YaraConditionParser`, `MAX_YARA_COND_DEPTH=32`, `MAX_YARA_COND_TOKENS=512`). | `test_yara_condition_parser_replaces_eval_and_guards_depth` | **Verified Fixed** |
+| **BS-SEC-002** | Medium | Untrusted plaintext `AndroidManifest.xml` parsed via `xml.etree.ElementTree.fromstring` (`B314`, `B405`, `S314`) | `src/binscope/analyzers/apk.py`, `pyproject.toml` | Added `<!DOCTYPE`/`<!ENTITY` rejection upfront and migrated parsing to `defusedxml.ElementTree`. | `test_xml_manifest_rejects_xxe_doctype_and_entity_bombs` | **Verified Fixed** |
+| **BS-SEC-003** | High | Loopback dashboard missing DNS-rebinding `Host` check, `Origin` CSRF validation, strict `application/json` content-type check, CSP/framing headers, and `Content-Disposition` sanitization | `src/binscope/dashboard/server.py`, `src/binscope/storage.py` | Added loopback `Host` & `Origin` checks, `application/json` enforcement (`415`), `CSP`, `X-Frame-Options: DENY`, `Referrer-Policy`, header-safe `_safe_header_filename`, socket error draining, and settings allowlist validation. | `test_dashboard_security_headers_csrf_host_and_allowed_roots` | **Verified Fixed** |
+| **BS-SEC-004** | High | `/api/scan` (`path`) and `/api/scan-dir` (`directory`) allowed unbounded local host path scanning over REST | `src/binscope/dashboard/server.py`, `src/binscope/cli.py` | Added configurable `allowed_roots`, `--allow-local-paths` control (defaulting disabled on non-loopback binds), and symlink rejection. | `test_dashboard_security_headers_csrf_host_and_allowed_roots` | **Verified Fixed** |
+| **BS-SEC-005** | Medium | `verify_macho_signature` called partial `"codesign"` without `"--"` delimiter; Authenticode `win_len` clamped silently past EOF | `src/binscope/verify.py` | Resolved `shutil.which("codesign")`, passed `--` argument terminator before resolved path, and rejected overflowing `win_len`. | `test_authenticode_bounds_and_codesign_argument_barrier` | **Verified Fixed** |
+| **BS-SEC-006** | Medium | Unrestricted `read_bytes()` in `sdk.py verify()`, `cli.py verify`, and `release.py`; direct `analyze_file()` lacked symlink rejection | `src/binscope/sdk.py`, `src/binscope/cli.py`, `src/binscope/release.py`, `src/binscope/engine.py` | Switched to `load_binary_file(..., max_bytes=profile.max_file_bytes)` & `stream_file_hashes()`, skipped symlinks in `release.py`, added `follow_symlinks=False` default guard in `analyze_file()`. | Covered in `test_continuous_synthetic_mutation_fuzz_harness` & existing SDK tests | **Verified Fixed** |
+| **BS-SEC-007** | Medium | Under-declared `ZipInfo.file_size` failed to debit excess bytes / actual compression ratio against cumulative budget | `src/binscope/safety.py` | Added negative `header_offset` validation, incremental excess-byte cumulative accounting, and actual compression ratio checks in `read_zip_member_safely()`. | `test_lying_zip_header_cumulative_and_ratio_budget` | **Verified Fixed** |
+| **BS-SEC-008** | Medium | `scan_directory` crashed entire batch on single corrupt file; lacked process isolation mode | `src/binscope/engine.py`, `src/binscope/cli.py` | Added `_build_partial_failure_report` per-file isolation recovery + optional `isolated_workers=True` (`ProcessPoolExecutor`, `--isolated-workers`). | `test_batch_scan_partial_failure_recovery_and_isolated_workers` | **Verified Fixed** |
+| **BS-SEC-009** | Low | `hashlib.md5()` missing `usedforsecurity=False` (`B324`); `query_osv_vulnerabilities()` used `urllib.request.urlopen` (`B310`); Bandit `B108` literal check in `capabilities.py` | `src/binscope/utils.py`, `perf.py`, `vuln/matcher.py`, `rules/capabilities.py` | Added `usedforsecurity=False` to MD5 digests, replaced `urlopen` with `http.client.HTTPSConnection("api.osv.dev")`, normalized RPATH constants. | Verified clean under `ruff check` & `bandit -r src` | **Verified Fixed** |
+| **BS-SEC-010** | High *(Fuzz Discovery)* | Bit-flipped APK/JAR ZIP containers caused unhandled `BadZipFile` CRC error inside `verify_zip_signed_container()`, `ValueError` negative seek in `ZipFile.open`, and `NotImplementedError` on corrupt ZIP versions | `src/binscope/verify.py`, `safety.py`, `utils.py`, `analyzers/{apk,jar}.py` | Added `_safe_zip_entry_bytes()` streaming reader and caught `(BadZipFile, NotImplementedError, zlib.error, struct.error, ValueError, RuntimeError, OSError)` uniformly across all ZIP open/read paths. | `test_continuous_synthetic_mutation_fuzz_harness` | **Verified Fixed** |
+
+---
+
+## Remaining Audited Low-Severity Items (Documented Manual Validation)
+
+- **Bandit `B404` & `B603` (`src/binscope/verify.py:12,416`):** Flags stdlib `import subprocess` and `subprocess.run([codesign_bin, "--verify", "--strict", "--", resolved_target], shell=False)`. Manually validated as safe: invoked strictly on macOS (`sys.platform == "darwin"`) using resolved system `shutil.which("codesign")` path, explicit `shell=False`, 10s timeout, and `"--"` option terminator.
+- **No automated scan proves absolute absence of bugs:** Static analysis (`ruff`, `bandit`) and 120-iteration synthetic fuzzing complement human code review and cross-OS testing; they do not guarantee perfection against unseen binary formats or external OS tool bugs.

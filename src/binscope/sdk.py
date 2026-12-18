@@ -6,14 +6,16 @@ from pathlib import Path
 from typing import Any
 
 from binscope import __version__
+from binscope.analyzers.indicators import load_binary_file
 from binscope.diff import diff_reports
 from binscope.engine import analyze_bytes, analyze_file, scan_directory
 from binscope.intelligence import PolicyVerdict, evaluate_policy, explain_report, load_policy
 from binscope.models import ArtifactReport, DiffReport, SignatureVerification
+from binscope.perf import get_resource_profile
 from binscope.release import build_release_bundle
 from binscope.reporters.csv_report import render_scan_csv
 from binscope.reporters.html_report import render_scan_html
-from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
+from binscope.reporters.markdown import render_scan_markdown
 from binscope.reporters.sarif import render_scan_sarif
 from binscope.reporters.sbom import render_cyclonedx_sbom
 from binscope.reporters.spdx import render_spdx_sbom
@@ -91,9 +93,13 @@ class BinScopeClient:
         *,
         sigstore_bundle: str | Path | None = None,
         checksums_path: str | Path | None = None,
+        follow_symlinks: bool = False,
     ) -> SignatureVerification:
         p = Path(target)
-        data = p.read_bytes()
+        if p.is_symlink() and not follow_symlinks:
+            raise ValueError(f"Refusing symlink verify target '{p.name}' without follow_symlinks=True")
+        profile = get_resource_profile(self.profile)
+        data = load_binary_file(p, max_bytes=profile.max_file_bytes)
         atype = detect_artifact_type(p, data)
         return verify_artifact_signature(
             data,

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import struct
 import sys
 import tempfile
 import unittest
-import urllib.request
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -182,20 +182,29 @@ class Phase7And8HardeningTests(unittest.TestCase):
             rel_sum = client.release_bundle(d_v2, out_b, baseline_dir=d_v1)
             self.assertTrue(rel_sum["has_regression"])
 
-        # Test mocked opt-in OSV query parsing
-        class _FakeResp:
-            def __enter__(self):
-                return self
+        # Test mocked opt-in OSV HTTPS query parsing (strictly offline mocked HTTPSConnection)
+        class _FakeHTTPResp:
+            status = 200
 
-            def __exit__(self, *args):
-                return False
-
-            def read(self) -> bytes:
+            def read(self, _amt: int = -1) -> bytes:
                 return json.dumps({"results": [{"vulns": [{"id": "GHSA-test-1234", "summary": "Test OSV match"}]}]}).encode("utf-8")
+
+        class _FakeHTTPSConn:
+            def __init__(self, *_a, **_kw) -> None:
+                pass
+
+            def request(self, *_a, **_kw) -> None:
+                pass
+
+            def getresponse(self) -> _FakeHTTPResp:
+                return _FakeHTTPResp()
+
+            def close(self) -> None:
+                pass
 
         from binscope.models import ComponentEntry
 
-        with patch.object(urllib.request, "urlopen", return_value=_FakeResp()):
+        with patch.object(http.client, "HTTPSConnection", _FakeHTTPSConn):
             ov = query_osv_vulnerabilities([ComponentEntry(name="axios", version="1.5.0", ecosystem="npm")])
             self.assertEqual(len(ov), 1)
             self.assertEqual(ov[0].cve_id, "GHSA-test-1234")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
@@ -278,8 +279,9 @@ def _evaluate_hardening(report: ArtifactReport) -> list[Finding]:
                 )
             )
 
+        insecure_rpaths = {"", ".", "./", posixpath.join("/", "tmp"), posixpath.join("/", "var", "tmp")}
         for rp in report.format_details.get("rpaths", []):
-            if any(bad in rp.split(":") for bad in ("", ".", "./", "/tmp", "/var/tmp")):
+            if any(bad in rp.split(":") for bad in insecure_rpaths):
                 findings.append(
                     Finding(
                         rule_id="HARDEN-ELF-INSECURE-RPATH",

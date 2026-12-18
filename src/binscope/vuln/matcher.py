@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from binscope import __version__
 from binscope.models import ComponentEntry, VulnerabilityMatch
 from binscope.vuln.version import version_in_range
 
@@ -113,29 +114,36 @@ def query_osv_vulnerabilities(
         return []
 
     payload = json.dumps({"queries": [q[1] for q in queries]}).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.osv.dev/v1/querybatch",
-        data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "BinScope/0.3.0"},
-        method="POST",
-    )
     matches: list[VulnerabilityMatch] = []
-    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:  # noqa: S310 - explicit opt-in OSV HTTPS endpoint
-        body = json.loads(resp.read().decode("utf-8"))
-        for (comp, _q), res in zip(queries, body.get("results", [])):
-            for vuln in res.get("vulns", [])[:10]:
-                vid = str(vuln.get("id", "OSV-UNKNOWN"))
-                matches.append(
-                    VulnerabilityMatch(
-                        cve_id=vid,
-                        component=comp.name,
-                        installed_version=comp.version,
-                        affected_range=f"matched:{comp.version}",
-                        fixed_version="",
-                        severity="high",
-                        confidence=round(comp.confidence, 2),
-                        source="osv",
-                        summary=str(vuln.get("summary", ""))[:200],
-                    )
+    conn = http.client.HTTPSConnection("api.osv.dev", timeout=timeout_seconds)
+    try:
+        conn.request(
+            "POST",
+            "/v1/querybatch",
+            body=payload,
+            headers={"Content-Type": "application/json", "User-Agent": f"BinScope/{__version__}"},
+        )
+        resp = conn.getresponse()
+        if resp.status < 200 or resp.status >= 300:
+            raise RuntimeError(f"OSV batch API returned HTTP {resp.status}")
+        raw_body = resp.read(8 * 1024 * 1024)
+    finally:
+        conn.close()
+    body = json.loads(raw_body.decode("utf-8"))
+    for (comp, _q), res in zip(queries, body.get("results", [])):
+        for vuln in res.get("vulns", [])[:10]:
+            vid = str(vuln.get("id", "OSV-UNKNOWN"))
+            matches.append(
+                VulnerabilityMatch(
+                    cve_id=vid,
+                    component=comp.name,
+                    installed_version=comp.version,
+                    affected_range=f"matched:{comp.version}",
+                    fixed_version="",
+                    severity="high",
+                    confidence=round(comp.confidence, 2),
+                    source="osv",
+                    summary=str(vuln.get("summary", ""))[:200],
                 )
+            )
     return matches

@@ -1,42 +1,38 @@
 # BinScope Development Progress
 
 ## Current Phase
-**V2 Phase 0 — Baseline Re-Verification & Full Audit** (`v1.0.0` -> `v2.0.0` track, branch `v2-phase-0-audit`).
+**V2 Phase 1 — Advanced Application & Parser Security Hardening (`v1.1.0`)** — Implemented & locally verified (`48/48` tests passing, `70.9%` statement coverage, Ruff `0` errors, Bandit `0` Medium/High findings). Opening PR -> 3-OS CI -> `v1.1.0` release.
 
-## Verified V1 History (`v0.2.0` -> `v1.0.0`)
-- **Phase 0 (`c888e5a`, PR #1):** Merged (`12/12` tests, 6/6 CI jobs).
-- **Phase 1 (`88c1fe7`, PR #2, `v0.3.0`):** Merged (`21/21` tests, 6/6 CI jobs).
-- **Phase 2 (`1a26bed`, PR #3, `v0.4.0`):** Merged (`24/24` tests, 6/6 CI jobs, `docs/BENCHMARKS.md`).
-- **Phase 3 (`db3915d`, PR #4, `v0.5.0`):** Merged (`27/27` tests, 6/6 CI jobs).
-- **Phase 4 (`379f2bb`, PR #5, `v0.6.0`):** Merged (`31/31` tests, 6/6 CI jobs).
-- **Phases 5–6 (`cdc1599`, PR #6, `v0.7.0`):** Merged (`32/32` tests, 6/6 CI jobs).
-- **Phases 7–10 (`448e6ee`, PR #7, `v1.0.0`):** Merged; `CI` (`50246437185`), `Security Self-Audit` (`50246437187`), and `Release` (`50246447902`) all succeeded.
-
-## V2 Verified Checkpoints
-- **V2 Phase 0 (`v2-phase-0-audit`):** Re-verified `41/41` tests passing (`4.046s`), `69.5%` overall statement coverage (`2781/3999`), Ruff security scan (`7` hits), Bandit SAST scan (`11` hits), and `pip_audit` (`0` CVEs). Created `MASTER_ROADMAP.md`, `BASELINE_AUDIT.md`, `FEATURE_VERIFICATION.md`, `KNOWN_LIMITATIONS.md`, and updated `SECURITY_AUDIT.md`, `ARCHITECTURE.md`, and `PROGRESS.md`.
+## Verified Checkpoints
+- **V1 Milestones (`v0.2.0`–`v1.0.0`, PRs #1–#7):** Merged; `v1.0.0` released (`50246447902`).
+- **V2 Phase 0 (`c619090`, PR #8):** Merged (`41/41` tests, 10/10 CI & Self-Audit checks passed).
+- **V2 Phase 1 (`v2-phase-1-hardening`, `v1.1.0`):** `48/48` tests passing (`3.356s`), Ruff `All checks passed!`, Bandit `0` High / `0` Medium (`2` manually validated Low on macOS `/usr/bin/codesign`), plus 3 real ZIP/CRC/negative-seek crash bugs discovered & patched via 120-iteration continuous mutation fuzzing.
 
 ## Completed Tasks (V2)
-- [x] Verify `v1.0.0` GitHub Actions (`CI`, `Security Self-Audit`, `Release`) and tag `v1.0.0`.
-- [x] Run baseline test suite (`41/41` passed), coverage (`69.5%`), Ruff `S`, Bandit, and `pip-audit`.
-- [x] Fix stale local editable package version metadata (`0.1.0` -> `1.0.0`).
-- [x] Produce all V2 Phase 0 audit and planning documentation.
+- [x] **V2 Phase 0 (`v1.0.0` Audit):** Re-verified baseline, generated `MASTER_ROADMAP.md`, `BASELINE_AUDIT.md`, `FEATURE_VERIFICATION.md`, `KNOWN_LIMITATIONS.md`, updated `SECURITY_AUDIT.md` & `ARCHITECTURE.md`.
+- [x] **V2 Phase 1 (`v1.1.0` Security Hardening):**
+  - Replaced `eval()` in YARA evaluator (`yara_engine.py`) with bounded recursive-descent parser (`BS-SEC-001`).
+  - Migrated plaintext Android manifest XML parsing to `defusedxml` with `<!DOCTYPE`/`<!ENTITY` rejection (`BS-SEC-002`).
+  - Hardened Dashboard HTTP API with loopback `Host` (DNS rebinding), `Origin`/`Referer` CSRF validation, strict `application/json` checks (`415`), `CSP`/`X-Frame-Options: DENY` headers, sanitized `Content-Disposition`, socket error cleanup, `--allowed-root` / `--allow-local-paths`, and validated settings (`BS-SEC-003`, `BS-SEC-004`).
+  - Hardened `codesign` argument delimiters (`--`), Authenticode `win_len` bounds, streaming release SHA-256, `analyze_file` symlink rejection default, lying ZIP header cumulative/ratio checks, batch partial error recovery, `--isolated-workers` (`ProcessPoolExecutor`), `usedforsecurity=False` MD5 flags, and direct `HTTPSConnection` OSV transport (`BS-SEC-005`–`BS-SEC-010`).
+  - Added `ruff check src tests` and `bandit -r src --severity-level medium` CI gates + `docs/SECURITY_REMEDIATION_REPORT.md`.
 
 ## Pending Tasks (V2 Roadmap)
-- [ ] **Phase 1 (`v1.1.0`):** Remediate `BS-SEC-001`..`BS-SEC-009`, add isolated worker batch recovery, Hypothesis/synthetic continuous fuzz harness, Bandit/Ruff CI workflow, and `docs/SECURITY_REMEDIATION_REPORT.md`.
-- [ ] **Phases 2, 3 & 5 (`v1.2.0`):** Expand format parsers (`tar`/`tgz`, `aab`, `dex`, `deb`, `oci`), add SHA-512 & ELF compiler/build-id extraction, `binscope update-db` + PURL CVE matching, separated risk tiers, evaluation corpus Precision/Recall/F1, and 100/1,000+ file benchmarks.
+- [ ] Merge `v2-phase-1-hardening` PR after 3-OS CI (`ubuntu`, `windows`, `macos`) and `Security Self-Audit` pass; tag & publish verified `v1.1.0` release.
+- [ ] **Phases 2, 3 & 5 (`v1.2.0`):** Expand format parsers (`tar`/`tgz`/`tbz2`, `aab`, standalone `dex`, `deb`, `oci`), SHA-512 & ELF build-id/compiler detection, `binscope update-db` atomic OSV/GHSA/KEV/EPSS updates with PURL matching, separated risk categories, evaluation corpus Precision/Recall/F1 metrics, and 100/1,000+ file CPU benchmarks.
 - [ ] **Phases 4 & 6 (`v1.3.0`):** Groq-only AI Security Assistant + Desktop Application (20 pages, light default theme, installers, real screenshots).
 - [ ] **Phases 7–9 (`v1.4.0`):** Extended release gates, validated Plugin System, read-only MCP server, developer CI integrations, and PyPI packaging verification.
 - [ ] **Phases 10–14 (`v1.5.0` -> `v2.0.0`):** Enterprise optional RBAC/reporting (`PDF`, validated schemas), `>=90%` coverage (`>=95%` critical), static website, growth kit, and verified `v2.0.0` release.
 
-## Test Commands & Actual Results (`v1.0.0` Baseline)
-- `python -m unittest discover -s tests -v`: **41/41 OK** (`4.046s`)
-- `python scripts/coverage_report.py`: **69.5%** (`2781/3999` statements)
-- `python -m ruff check --select S src`: **7 findings** (baseline recorded for Phase 1 remediation)
-- `python -m bandit -r src -f txt`: **11 findings** (2 High, 5 Medium, 4 Low; 0 skipped)
-- `python -m pip_audit`: **0 known dependency CVEs**
+## Changed Files (Branch `v2-phase-1-hardening`)
+- `pyproject.toml`, `CHANGELOG.md`, `.github/workflows/security.yml`
+- `src/binscope/__init__.py`, `cli.py`, `engine.py`, `safety.py`, `utils.py`, `perf.py`, `verify.py`, `sdk.py`, `release.py`, `storage.py`, `intelligence.py`
+- `src/binscope/analyzers/{apk,jar,wasm}.py`, `integrations/yara_engine.py`, `rules/capabilities.py`, `vuln/matcher.py`, `reporters/html_report.py`, `dashboard/server.py`
+- `docs/SECURITY_REMEDIATION_REPORT.md`, `docs/PROGRESS.md`
+- `tests/{fixtures,test_diff_and_cli,test_phase1_hardening,test_phase7_8_hardening,test_security_coverage}.py`
 
 ## Blockers
-- PyPI package upload and live Groq API end-to-end verification require account tokens/Trusted Publishing outside automated local environment (explicit opt-in; mocked provider suites validate Groq discovery/failover/rejection offline).
+- PyPI package upload and live Groq API end-to-end verification require external account credentials/Trusted Publishing outside local environment.
 
 ## Exact Next Action
-Push `v2-phase-0-audit`, merge Phase 0 PR after CI verification, then create branch `v2-phase-1-hardening` for **Phase 1 (`v1.1.0`) — Security Hardening, Parser Isolation & Continuous Fuzzing**.
+Commit & push `v2-phase-1-hardening`, merge PR after all 3-OS CI + Bandit/Ruff/Self-Audit checks pass, tag `v1.1.0`, and start **Phases 2, 3 & 5 (`v1.2.0`)**.

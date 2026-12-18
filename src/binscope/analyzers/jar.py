@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import struct
 import zipfile
-from typing import Any, Callable
+import zlib
+from typing import Callable
 
 from binscope.analyzers.indicators import scan_indicators
 from binscope.models import ArtifactReport, ComponentEntry, HardeningSummary, ImportEntry
@@ -60,7 +62,7 @@ def analyze_jar(
     active_budget = budget or ArchiveBudget()
     try:
         zf = zipfile.ZipFile(io.BytesIO(data), "r")
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, NotImplementedError, zlib.error, struct.error, ValueError, OSError) as exc:
         report.warnings.append(f"Corrupt JAR container: {exc}")
         return report
 

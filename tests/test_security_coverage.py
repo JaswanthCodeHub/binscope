@@ -44,7 +44,7 @@ from binscope.verify import (
 )
 from binscope.vuln.matcher import match_offline_vulnerabilities
 from binscope.vuln.version import compare_versions, version_in_range
-from tests.fixtures import build_apk_fixture, build_elf64_fixture, build_pe64_fixture
+from tests.fixtures import build_elf64_fixture, build_pe64_fixture
 
 
 class SecurityCoverageTests(unittest.TestCase):

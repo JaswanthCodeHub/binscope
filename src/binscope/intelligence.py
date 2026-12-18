@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import fnmatch
-import json
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
@@ -12,7 +11,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from binscope.models import SEVERITY_ORDER, ArtifactReport, DiffReport, EvidenceItem, Finding
+from binscope.models import SEVERITY_ORDER, ArtifactReport, DiffReport, Finding
 
 PROMPT_INJECTION_PATTERNS = [
     re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions", re.IGNORECASE),
