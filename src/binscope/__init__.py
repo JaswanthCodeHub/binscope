@@ -1,4 +1,7 @@
 """BinScope — Open-source binary supply-chain, capability, and release-diff auditor."""
 
-__all__ = ["__version__"]
-__version__ = "0.6.0"
+__version__ = "0.7.0"
+
+from binscope.sdk import BinScopeClient
+
+__all__ = ["BinScopeClient", "__version__"]

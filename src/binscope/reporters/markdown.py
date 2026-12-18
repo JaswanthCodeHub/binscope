@@ -103,4 +103,14 @@ def render_diff_markdown(diff: DiffReport) -> str:
         for p in diff.added_permissions:
             lines.append(f"- `{p}`")
 
+    sbom_d = diff.sbom_diff or {}
+    if sbom_d.get("added_components") or sbom_d.get("removed_components") or sbom_d.get("changed_versions"):
+        lines.extend(["", "## SBOM Component Changes", ""])
+        for c in sbom_d.get("added_components", []):
+            lines.append(f"- **Added:** `{c}`")
+        for c in sbom_d.get("removed_components", []):
+            lines.append(f"- **Removed:** `{c}`")
+        for c in sbom_d.get("changed_versions", []):
+            lines.append(f"- **Changed:** `{c['component']}` (`{c['baseline_version']}` -> `{c['target_version']}`)")
+
     return "\n".join(lines) + "\n"

@@ -1,0 +1,18 @@
+# Example GitLab CI configuration using BinScope
+stages:
+  - security
+
+binscope_release_audit:
+  stage: security
+  image: python:3.12-slim
+  script:
+    - pip install git+https://github.com/JaswanthCodeHub/binscope.git@main
+    - binscope scan-dir ./dist --format sarif --output binscope.sarif --fail-on high
+    - binscope sbom ./dist --format cyclonedx --output binscope.cdx.json
+    - binscope sbom ./dist --format spdx --output binscope.spdx.json
+  artifacts:
+    when: always
+    paths:
+      - binscope.sarif
+      - binscope.cdx.json
+      - binscope.spdx.json

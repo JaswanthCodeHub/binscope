@@ -17,10 +17,12 @@ from binscope.integrations.rea import build_rea_followup_plan
 from binscope.intelligence import evaluate_policy, explain_report, load_policy
 from binscope.models import SEVERITY_ORDER
 from binscope.release import _combined_sarif, build_release_bundle
+from binscope.reporters.csv_report import render_dir_csv, render_scan_csv
 from binscope.reporters.html_report import render_diff_html, render_scan_html
 from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
 from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
 from binscope.reporters.sbom import render_cyclonedx_sbom
+from binscope.reporters.spdx import render_spdx_sbom
 from binscope.reporters.terminal import render_diff_terminal, render_scan_terminal
 from binscope.rules.capabilities import IMPORT_CAPABILITY_RULES
 from binscope.utils import detect_artifact_type
@@ -86,6 +88,12 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         rendered = render_scan_markdown(report)
     elif fmt == "html":
         rendered = render_scan_html(report)
+    elif fmt == "csv":
+        rendered = render_scan_csv(report)
+    elif fmt == "spdx":
+        rendered = render_spdx_sbom(report)
+    elif fmt == "cyclonedx":
+        rendered = render_cyclonedx_sbom(report)
     else:
         rendered = render_scan_terminal(report)
 
@@ -159,6 +167,8 @@ def _cmd_scan_dir(args: argparse.Namespace) -> int:
     )
     if args.format == "json":
         rendered = json.dumps([r.to_dict() for r in reports], indent=2)
+    elif args.format == "csv":
+        rendered = render_dir_csv(reports)
     elif args.format == "sarif":
         rendered = _combined_sarif(reports)
     elif args.format == "html":
@@ -221,8 +231,18 @@ def _cmd_scan_dir(args: argparse.Namespace) -> int:
 
 
 def _cmd_sbom(args: argparse.Namespace) -> int:
-    report = analyze_file(args.target, rules_path=args.rules)
-    rendered = render_cyclonedx_sbom(report)
+    target = Path(args.target)
+    if target.is_dir():
+        reports = scan_directory(target, rules_path=args.rules)
+        if not reports:
+            raise ValueError(f"No supported binary or package artifacts found in '{target}'")
+        if args.format == "spdx":
+            rendered = json.dumps([json.loads(render_spdx_sbom(r)) for r in reports], indent=2)
+        else:
+            rendered = json.dumps([json.loads(render_cyclonedx_sbom(r)) for r in reports], indent=2)
+    else:
+        report = analyze_file(target, rules_path=args.rules)
+        rendered = render_spdx_sbom(report) if args.format == "spdx" else render_cyclonedx_sbom(report)
     _write_or_print(rendered, args.output)
     return 0
 
@@ -323,7 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument(
         "-f",
         "--format",
-        choices=["terminal", "json", "sarif", "markdown", "html"],
+        choices=["terminal", "json", "sarif", "markdown", "html", "csv", "spdx", "cyclonedx"],
         default="terminal",
         help="Output report format",
     )
@@ -382,7 +402,7 @@ def build_parser() -> argparse.ArgumentParser:
     dir_p.add_argument(
         "-f",
         "--format",
-        choices=["terminal", "json", "markdown", "sarif", "html"],
+        choices=["terminal", "json", "markdown", "sarif", "html", "csv"],
         default="terminal",
         help="Output report format",
     )
@@ -402,9 +422,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dir_p.set_defaults(func=_cmd_scan_dir)
 
-    sbom_p = sub.add_parser("sbom", help="Export a CycloneDX v1.5 SBOM from reverse-engineered binary evidence")
-    sbom_p.add_argument("target", help="Path to PE, ELF, Mach-O, ASAR, or APK artifact")
-    sbom_p.add_argument("-o", "--output", help="Write CycloneDX JSON to file instead of stdout")
+    sbom_p = sub.add_parser("sbom", help="Export CycloneDX v1.5 or SPDX v2.3 SBOM from reverse-engineered binary evidence")
+    sbom_p.add_argument("target", help="Path to artifact or release directory")
+    sbom_p.add_argument("-f", "--format", choices=["cyclonedx", "spdx"], default="cyclonedx", help="SBOM specification format")
+    sbom_p.add_argument("-o", "--output", help="Write SBOM JSON to file instead of stdout")
     sbom_p.add_argument("--rules", help="Path to custom YAML detection rules")
     sbom_p.set_defaults(func=_cmd_sbom)
 

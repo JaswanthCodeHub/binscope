@@ -1,0 +1,7 @@
+- id: binscope-scan-artifacts
+  name: BinScope Binary Security Audit
+  description: Audit committed binaries, wheels, APKs, or ASAR archives for leaked secrets, spoofing, and regressions.
+  entry: binscope scan --fail-on critical
+  language: python
+  types: [binary]
+  files: '\.(exe|dll|pyd|so|dylib|apk|jar|asar|wasm|whl)$'

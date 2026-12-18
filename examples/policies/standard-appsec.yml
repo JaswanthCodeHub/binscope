@@ -1,0 +1,14 @@
+# Balanced AppSec CI Policy for Internal & Staging Builds
+max_risk_score: 65
+require_valid_signature: false
+block_critical_cves: true
+block_on_regression: true
+block_severities:
+  - critical
+blocked_capabilities:
+  - SECRET-EXPOSED
+  - SIG-INVALID
+  - ARCHIVE-PATH-TRAVERSAL
+  - ARCHIVE-COMPRESSION-BOMB
+warn_unsigned: true
+warn_new_high_risk_indicators: true

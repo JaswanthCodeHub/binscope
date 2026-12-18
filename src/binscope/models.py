@@ -237,6 +237,7 @@ class DiffReport:
     added_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
     removed_vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
     signature_change: dict[str, str] | None = None
+    sbom_diff: dict[str, Any] = field(default_factory=dict)
     embedded_diffs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:

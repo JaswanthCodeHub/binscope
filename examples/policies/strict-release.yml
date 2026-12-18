@@ -1,0 +1,16 @@
+# Strict Release Gate Policy for Production Artifacts
+max_risk_score: 40
+require_valid_signature: true
+block_critical_cves: true
+block_on_regression: true
+block_severities:
+  - critical
+blocked_capabilities:
+  - CAP-MEM-INJECTION
+  - ELECTRON-NODE-INTEGRATION
+  - ELECTRON-WEB-SECURITY-OFF
+  - APK-DEBUGGABLE
+  - SECRET-EXPOSED
+  - SIG-INVALID
+warn_unsigned: true
+warn_new_high_risk_indicators: true

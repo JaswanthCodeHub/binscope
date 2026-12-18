@@ -18,10 +18,12 @@ from binscope.dashboard.ui import DASHBOARD_HTML
 from binscope.diff import diff_reports
 from binscope.engine import analyze_bytes, analyze_file, scan_directory
 from binscope.integrations.yara_engine import parse_yara_source, yara_backend_name
+from binscope.reporters.csv_report import render_scan_csv
 from binscope.reporters.html_report import render_scan_html
 from binscope.reporters.markdown import render_scan_markdown
 from binscope.reporters.sarif import render_scan_sarif
 from binscope.reporters.sbom import render_cyclonedx_sbom
+from binscope.reporters.spdx import render_spdx_sbom
 from binscope.serialization import report_from_dict
 from binscope.storage import ReportStore
 
@@ -142,6 +144,10 @@ def create_dashboard_server(
                         self._send_text(render_scan_html(rep), "text/html; charset=utf-8", f"{safe_base}.html")
                     elif fmt == "cyclonedx":
                         self._send_text(render_cyclonedx_sbom(rep), "application/vnd.cyclonedx+json", f"{safe_base}.cdx.json")
+                    elif fmt == "spdx":
+                        self._send_text(render_spdx_sbom(rep), "application/spdx+json", f"{safe_base}.spdx.json")
+                    elif fmt == "csv":
+                        self._send_text(render_scan_csv(rep), "text/csv; charset=utf-8", f"{safe_base}.csv")
                     else:
                         self._send_text(json.dumps(rec["report"], indent=2), "application/json", f"{safe_base}.json")
                     return
