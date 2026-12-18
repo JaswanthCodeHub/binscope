@@ -1,0 +1,23 @@
+# BinScope Feature Verification Matrix (`v1.0.0` Baseline)
+
+Every feature below was verified directly against source files and live CLI/test execution on commit `448e6ee`.
+
+| Feature Area | Current Status (`v1.0.0`) | Evidence / Source Files | V2 Target Enhancement |
+|---|---|---|---|
+| **PE / COFF / DLL Analysis** | **Implemented & Verified** | `analyzers/pe.py`, `tests/test_analyzers.py`: PE32/PE32+, sections/entropy, imports/exports, ASLR/DEP/CFG, CodeView `RSDS`, `.NET` `BSJB`, `VS_VERSION_INFO` | Add Authenticode cert chain summary & optional SHA-512 (`v1.2.0`) |
+| **ELF32 / ELF64 Analysis** | **Implemented & Verified** | `analyzers/elf.py`: segments, NX, PIE, Partial/Full RELRO, stack canary, `FORTIFY_SOURCE`, `DT_NEEDED`, `RPATH`/`RUNPATH` | Add `.note.gnu.build-id`, `.comment` compiler ID, DWARF header info (`v1.2.0`) |
+| **Mach-O Thin & Universal Fat** | **Implemented & Verified** | `analyzers/macho.py`: multi-arch slices, `MH_PIE`, `MH_NO_HEAP_EXECUTION`, `LC_LOAD_DYLIB`, `LC_RPATH`, `LC_CODE_SIGNATURE` | Expand FAT slice overlap bounds & load-command hardening (`v1.1.0`/`v1.2.0`) |
+| **Android APK / AXML / DEX** | **Implemented & Verified** | `analyzers/apk.py`: Binary XML (`AXML`), permissions, `debuggable`, `allowBackup`, `usesCleartextTraffic`, exported components, DEX markers, recursive `.so` | Add `.aab`, standalone `.dex`, and `defusedxml`/safe XML hardening (`v1.1.0`/`v1.2.0`) |
+| **Electron ASAR** | **Implemented & Verified** | `analyzers/asar.py`: Chromium Pickle header, tree depth & traversal checks, `package.json` deps, JS/`BrowserWindow` flags, recursive `.node`/`.dll`/`.so` | Expand JS obfuscation indicators (`v1.2.0`) |
+| **Java JAR / WAR** | **Implemented & Verified** | `analyzers/jar.py`: `MANIFEST.MF`, `pom.properties`, Java gadget markers, `.SF`/PKCS#7 detection, recursive native libs | Maintain & expand archive parity (`v1.2.0`) |
+| **WebAssembly (`.wasm`)** | **Implemented & Verified** | `analyzers/wasm.py`: LEB128 section parser, WASI/host imports, exports, memory limits, custom sections, data IOCs | Maintain & deepen custom section metadata (`v1.2.0`) |
+| **Python Wheels & ZIP** | **Implemented & Verified** | `analyzers/apk.py`: `.dist-info/METADATA`, recursive native extension scans, safety budgets | Add TAR/GZIP/BZ2, DEB, and OCI image layout analyzers (`v1.2.0`) |
+| **Digital Signature Verification** | **Implemented & Verified** | `verify.py`: Authenticode PKCS#7 + `WinVerifyTrust`, Mach-O `CodeDirectory` + `codesign`, APK v1/v2, JAR, Sigstore bundles, `SHA256SUMS.txt` | Harden `codesign` args, timestamps, and expired/revoked state distinctions (`v1.1.0`/`v1.2.0`) |
+| **YARA Integration** | **Implemented & Verified** | `integrations/yara_engine.py`: optional `yara-python` + offline subset matcher, validation, timeouts | Replace `eval()` condition matcher with pure AST boolean evaluator (`v1.1.0`) |
+| **Vulnerability Intelligence** | **Partially Implemented** | `vuln/version.py`, `vuln/matcher.py`: range matcher & 11-entry sample `offline_cves.json` + opt-in OSV query | Build `binscope update-db` for OSV/GHSA/KEV/EPSS with atomic updates, rollback, PURL matching (`v1.2.0`) |
+| **Release Comparison & Policies** | **Implemented & Verified** | `diff.py`, `intelligence.py`, `release.py`: hardening regressions, imports, IOCs, SBOM diff, `.binscope-policy.yml`, bundle creation | Add directory/SBOM-to-SBOM diff parity, trend history, and extended CI policy gates (`v1.4.0`) |
+| **Performance Engine** | **Implemented & Verified** | `perf.py`, `cache.py`, `engine.py`: 64 KiB streaming hash, SHA-256 dedup, profiles (`low`/`balanced`/`fast`), SQLite/JSON cache | Add worker process isolation, batch partial error recovery, and 1,000+ file benchmarks (`v1.1.0`/`v1.2.0`) |
+| **Web Dashboard & API** | **Implemented (Needs Hardening)** | `dashboard/server.py`, `ui.py`: 12 pages, dark default, SQLite persistence, exports | Harden CSRF/Host/path-root security (`v1.1.0`), rebuild as 20-page light-first UI + Desktop App (`v1.3.0`) |
+| **Groq AI Security Assistant** | **Planned** | Clean extension point exists (`AIExplanationProvider`, `build_grounded_ai_payload` in `intelligence.py`) | Build strict Groq-only client, catalog discovery, routing, failover -> Offline Engine (`v1.3.0`) |
+| **Plugin Ecosystem & MCP Server** | **Planned** | Not implemented in `v1.0.0` | Build validated Plugin Manager + read-only MCP server (`v1.4.0`) |
+| **Enterprise Mode & Website** | **Planned** | Single-user offline mode only; static docs only | Add optional RBAC/workspaces, PDF export, static website (`v1.5.0`–`v2.0.0`) |
