@@ -1,0 +1,71 @@
+name: "BinScope Binary Security & Diff Auditor"
+description: "Reverse-engineer and audit shipped binaries (PE, ELF, Mach-O, ASAR, APK) or diff release artifacts in CI."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  mode:
+    description: "Audit mode: scan or diff"
+    required: false
+    default: "scan"
+  target:
+    description: "Path to the target artifact to audit"
+    required: true
+  baseline:
+    description: "Path to the baseline artifact (required when mode=diff)"
+    required: false
+    default: ""
+  format:
+    description: "Report format: sarif, markdown, html, json, terminal"
+    required: false
+    default: "sarif"
+  output:
+    description: "Output file path"
+    required: false
+    default: "binscope-report.sarif"
+  rules:
+    description: "Optional path to custom YAML rules file"
+    required: false
+    default: ""
+  fail-on:
+    description: "Fail CI if severity >= critical|high|medium|low"
+    required: false
+    default: ""
+  fail-on-regression:
+    description: "Fail CI on hardening regressions or new high/critical findings (diff mode)"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install BinScope
+      shell: bash
+      run: pip install "${{ github.action_path }}"
+
+    - name: Run BinScope
+      shell: bash
+      run: |
+        ARGS=()
+        if [ "${{ inputs.mode }}" = "diff" ]; then
+          ARGS+=("diff" "${{ inputs.baseline }}" "${{ inputs.target }}")
+          if [ "${{ inputs.fail-on-regression }}" = "true" ]; then
+            ARGS+=("--fail-on-regression")
+          fi
+        else
+          ARGS+=("scan" "${{ inputs.target }}")
+        fi
+        ARGS+=("--format" "${{ inputs.format }}" "--output" "${{ inputs.output }}")
+        if [ -n "${{ inputs.rules }}" ]; then
+          ARGS+=("--rules" "${{ inputs.rules }}")
+        fi
+        if [ -n "${{ inputs.fail-on }}" ]; then
+          ARGS+=("--fail-on" "${{ inputs.fail-on }}")
+        fi
+        binscope "${ARGS[@]}"

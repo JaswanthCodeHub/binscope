@@ -1,0 +1,124 @@
+"""Tests for release diffing, SARIF/HTML/Markdown reporters, and CLI exit gates."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from binscope.cli import main as cli_main
+from binscope.diff import diff_reports
+from binscope.engine import analyze_bytes
+from binscope.reporters.html_report import render_diff_html, render_scan_html
+from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
+from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
+from tests.fixtures import build_apk_fixture, build_elf64_fixture, build_pe64_fixture
+
+
+class DiffAndCliTests(unittest.TestCase):
+    def test_release_diff_catches_hardening_regression_and_new_iocs(self) -> None:
+        v1 = analyze_bytes(
+            build_pe64_fixture(
+                aslr=True,
+                dep=True,
+                cfg=True,
+                signed=True,
+                imports={"KERNEL32.dll": ["GetCurrentProcessId"]},
+                extra_strings=[b"https://api.example.com/v1"],
+            ),
+            "app-v1.exe",
+        )
+        v2 = analyze_bytes(
+            build_pe64_fixture(
+                aslr=False,
+                dep=True,
+                cfg=False,
+                signed=False,
+                imports={"KERNEL32.dll": ["GetCurrentProcessId", "CreateProcessW"]},
+                extra_strings=[
+                    b"https://api.example.com/v1",
+                    b"https://evil-cdn.example.net/dropper",
+                ],
+            ),
+            "app-v2.exe",
+        )
+        diff = diff_reports(v1, v2)
+        self.assertTrue(diff.has_regressions())
+        self.assertGreater(diff.risk_score_delta, 0)
+        self.assertTrue(any("ASLR" in r for r in diff.hardening_regressions))
+        self.assertTrue(any("Code/Package Signature" in r for r in diff.hardening_regressions))
+        self.assertIn("KERNEL32.dll!CreateProcessW", diff.added_imports)
+        self.assertTrue(any(i["value"] == "https://evil-cdn.example.net/dropper" for i in diff.added_indicators))
+
+        sarif = json.loads(render_diff_sarif(diff))
+        self.assertEqual(sarif["version"], "2.1.0")
+        self.assertTrue(sarif["runs"][0]["results"])
+        self.assertIn("Hardening Regressions", render_diff_markdown(diff))
+        self.assertIn("BinScope Release Diff", render_diff_html(diff))
+
+    def test_apk_embedded_so_diff_propagates_regression(self) -> None:
+        so_v1 = build_elf64_fixture(pie=True, nx_stack=True, relro="full", canary=True)
+        so_v2 = build_elf64_fixture(pie=True, nx_stack=False, relro="none", canary=True)
+        apk_v1 = analyze_bytes(build_apk_fixture(native_so=so_v1), "app-1.0.apk")
+        apk_v2 = analyze_bytes(build_apk_fixture(native_so=so_v2), "app-1.1.apk")
+        diff = diff_reports(apk_v1, apk_v2)
+        self.assertTrue(diff.embedded_diffs)
+        self.assertTrue(any("lib/arm64-v8a/libnative.so" in r for r in diff.hardening_regressions))
+
+    def test_html_report_escapes_xss_strings(self) -> None:
+        raw = build_pe64_fixture(
+            pdb_path="C:\\Users\\<script>alert(1)</script>\\demo.pdb",
+            exports=["<img src=x onerror=alert(1)>"],
+        )
+        rep = analyze_bytes(raw, "xss-<script>test</script>.exe")
+        html_out = render_scan_html(rep)
+        self.assertNotIn("<script>alert(1)</script>", html_out)
+        self.assertNotIn("<script>test</script>", html_out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_out)
+        self.assertIn("&lt;script&gt;test&lt;/script&gt;", html_out)
+
+    def test_sarif_and_cli_exit_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            v1_path = tmp_dir / "v1.exe"
+            v2_path = tmp_dir / "v2.exe"
+            sarif_path = tmp_dir / "report.sarif"
+            md_path = tmp_dir / "report.md"
+
+            v1_path.write_bytes(build_pe64_fixture(aslr=True, dep=True, cfg=True, signed=True))
+            v2_path.write_bytes(
+                build_pe64_fixture(
+                    aslr=False,
+                    dep=False,
+                    rwx_text=True,
+                    extra_strings=[b"AKIAIOSFODNN7EXAMPLE"],
+                )
+            )
+
+            # High/critical findings trigger exit code 2 when --fail-on is set
+            rc_fail = cli_main(["scan", str(v2_path), "--format", "sarif", "-o", str(sarif_path), "--fail-on", "high"])
+            self.assertEqual(rc_fail, 2)
+            sarif_obj = json.loads(sarif_path.read_text(encoding="utf-8"))
+            self.assertEqual(sarif_obj["version"], "2.1.0")
+            self.assertTrue(sarif_obj["runs"][0]["results"])
+
+            # Diff regression gate triggers exit code 2
+            rc_diff = cli_main(
+                ["diff", str(v1_path), str(v2_path), "--format", "markdown", "-o", str(md_path), "--fail-on-regression"]
+            )
+            self.assertEqual(rc_diff, 2)
+            self.assertIn("BinScope Release Diff", md_path.read_text(encoding="utf-8"))
+
+            # Rules subcommand succeeds
+            self.assertEqual(cli_main(["rules"]), 0)
+
+            # Scan markdown validates cleanly
+            self.assertIn("BinScope Audit", render_scan_markdown(analyze_bytes(v1_path.read_bytes(), "v1.exe")))
+
+
+if __name__ == "__main__":
+    unittest.main()

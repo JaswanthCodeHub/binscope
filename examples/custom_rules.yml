@@ -1,0 +1,19 @@
+rules:
+  - id: CUSTOM-TELEMETRY-ENDPOINT
+    title: Telemetry analytics endpoint embedded in release artifact
+    severity: low
+    category: supply-chain
+    description: Detects hardcoded telemetry collector domains inside compiled binaries or bundles.
+    recommendation: Document telemetry endpoints in user-facing privacy release notes.
+    match_regex:
+      - 'https?://[a-z0-9.-]*(?:telemetry|analytics|metrics)\.[a-z]{2,}'
+
+  - id: CUSTOM-RAW-SOCKET-AND-SHELL
+    title: Direct shell command string or WinExec usage
+    severity: high
+    category: execution
+    description: Flags binaries referencing WinExec or suspicious PowerShell invocation flags.
+    match_imports:
+      - WinExec
+    match_strings:
+      - powershell -enc

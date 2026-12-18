@@ -1,0 +1,176 @@
+"""Command-line interface for BinScope."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Sequence
+
+from binscope import __version__
+from binscope.diff import diff_reports
+from binscope.engine import analyze_file
+from binscope.integrations.rea import build_rea_followup_plan
+from binscope.models import SEVERITY_ORDER
+from binscope.reporters.html_report import render_diff_html, render_scan_html
+from binscope.reporters.markdown import render_diff_markdown, render_scan_markdown
+from binscope.reporters.sarif import render_diff_sarif, render_scan_sarif
+from binscope.reporters.terminal import render_diff_terminal, render_scan_terminal
+from binscope.rules.capabilities import IMPORT_CAPABILITY_RULES
+
+
+def _write_or_print(text: str, output_path: str | None) -> None:
+    if output_path:
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+    else:
+        print(text)
+
+
+def _exceeds_threshold(severities: list[str], threshold: str | None) -> bool:
+    if not threshold:
+        return False
+    min_rank = SEVERITY_ORDER[threshold]
+    return any(SEVERITY_ORDER.get(s, 0) >= min_rank for s in severities)
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    report = analyze_file(
+        args.target,
+        rules_path=args.rules,
+        rea_bundle_path=args.rea_bundle,
+    )
+
+    if args.rea_plan:
+        plan = build_rea_followup_plan(report)
+        Path(args.rea_plan).write_text(json.dumps(plan, indent=2), encoding="utf-8")
+
+    fmt = args.format
+    if fmt == "json":
+        rendered = json.dumps(report.to_dict(), indent=2)
+    elif fmt == "sarif":
+        rendered = render_scan_sarif(report)
+    elif fmt == "markdown":
+        rendered = render_scan_markdown(report)
+    elif fmt == "html":
+        rendered = render_scan_html(report)
+    else:
+        rendered = render_scan_terminal(report)
+
+    _write_or_print(rendered, args.output)
+
+    if _exceeds_threshold([f.severity for f in report.findings], args.fail_on):
+        return 2
+    return 0
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    baseline = analyze_file(args.baseline, rules_path=args.rules)
+    target = analyze_file(args.target, rules_path=args.rules)
+    diff = diff_reports(baseline, target)
+
+    fmt = args.format
+    if fmt == "json":
+        rendered = json.dumps(diff.to_dict(), indent=2)
+    elif fmt == "sarif":
+        rendered = render_diff_sarif(diff)
+    elif fmt == "markdown":
+        rendered = render_diff_markdown(diff)
+    elif fmt == "html":
+        rendered = render_diff_html(diff)
+    else:
+        rendered = render_diff_terminal(diff)
+
+    _write_or_print(rendered, args.output)
+
+    if args.fail_on_regression and diff.has_regressions():
+        return 2
+    if _exceeds_threshold([str(f.get("severity", "info")) for f in diff.added_findings], args.fail_on):
+        return 2
+    return 0
+
+
+def _cmd_rules(_args: argparse.Namespace) -> int:
+    print("Built-in Capability Rules:")
+    for rule in IMPORT_CAPABILITY_RULES:
+        print(f"  - {rule['rule_id']:<24} [{rule['severity'].upper():<6}] {rule['title']}")
+    print("\nAdditional built-in checks cover PE/ELF/Mach-O hardening, packing/entropy,")
+    print("Electron ASAR security flags, Android AXML/APK permissions, and secret/IOC scanning.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="binscope",
+        description="BinScope — Binary supply-chain, capability, and release-diff auditor.",
+    )
+    parser.add_argument("--version", action="version", version=f"binscope {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    scan_p = sub.add_parser("scan", help="Audit a single binary or package artifact")
+    scan_p.add_argument("target", help="Path to PE, ELF, Mach-O, ASAR, APK, or ZIP artifact")
+    scan_p.add_argument(
+        "-f",
+        "--format",
+        choices=["terminal", "json", "sarif", "markdown", "html"],
+        default="terminal",
+        help="Output report format",
+    )
+    scan_p.add_argument("-o", "--output", help="Write report output to file instead of stdout")
+    scan_p.add_argument("--rules", help="Path to custom YAML detection rules")
+    scan_p.add_argument("--rea-bundle", help="Path to exported REA JSON evidence bundle")
+    scan_p.add_argument("--rea-plan", help="Write a Ghidra/JADX/REA follow-up checklist JSON")
+    scan_p.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low"],
+        help="Exit with code 2 if any finding meets or exceeds severity threshold",
+    )
+    scan_p.set_defaults(func=_cmd_scan)
+
+    diff_p = sub.add_parser("diff", help="Compare two artifact versions for security and capability deltas")
+    diff_p.add_argument("baseline", help="Path to older baseline artifact")
+    diff_p.add_argument("target", help="Path to newer target artifact")
+    diff_p.add_argument(
+        "-f",
+        "--format",
+        choices=["terminal", "json", "sarif", "markdown", "html"],
+        default="terminal",
+        help="Output report format",
+    )
+    diff_p.add_argument("-o", "--output", help="Write diff output to file instead of stdout")
+    diff_p.add_argument("--rules", help="Path to custom YAML detection rules")
+    diff_p.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit with code 2 if hardening regressions or new high/critical findings appear",
+    )
+    diff_p.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low"],
+        help="Exit with code 2 if any newly added finding meets or exceeds severity threshold",
+    )
+    diff_p.set_defaults(func=_cmd_diff)
+
+    rules_p = sub.add_parser("rules", help="List built-in capability detection rules")
+    rules_p.set_defaults(func=_cmd_rules)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # pragma: no cover - defensive CLI barrier
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
