@@ -61,10 +61,36 @@ class ReportStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_conversations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    report_id INTEGER
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    model TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT '',
+                    evidence_json TEXT NOT NULL DEFAULT '[]'
+                )
+                """
+            )
             defaults = {
                 "retention_days": "30",
-                "theme": "dark",
+                "theme": "light",
                 "default_profile": "balanced",
+                "ai_external_opt_in": "false",
+                "groq_selected_model": "auto",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -148,7 +174,7 @@ class ReportStore:
             return {r["key"]: r["value"] for r in rows}
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, str]:
-        allowed = {"retention_days", "theme", "default_profile"}
+        allowed = {"retention_days", "theme", "default_profile", "ai_external_opt_in", "groq_selected_model"}
         valid_themes = {"dark", "light"}
         valid_profiles = {"low", "balanced", "fast"}
         with self._connect() as conn:
@@ -169,8 +195,94 @@ class ReportStore:
                     val_str = val_str.lower()
                     if val_str not in valid_profiles:
                         raise ValueError(f"default_profile must be one of: {', '.join(sorted(valid_profiles))}")
+                elif k == "ai_external_opt_in":
+                    val_str = "true" if val_str.lower() in {"true", "1", "yes"} else "false"
+                elif k == "groq_selected_model":
+                    val_str = val_str[:120] or "auto"
                 conn.execute(
                     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     (k, val_str),
                 )
         return self.get_settings()
+
+    def create_conversation(self, title: str, report_id: int | None = None) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        clean_title = (title.strip() or "Security Consultation")[:120]
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO ai_conversations (created_at, title, report_id) VALUES (?, ?, ?)",
+                (now, clean_title, report_id),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_conversations(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, title, report_id FROM ai_conversations ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_conversation(self, conv_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, created_at, title, report_id FROM ai_conversations WHERE id = ?",
+                (conv_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            msgs = conn.execute(
+                """
+                SELECT id, created_at, role, content, model, mode, evidence_json
+                FROM ai_messages
+                WHERE conversation_id = ?
+                ORDER BY id ASC
+                """,
+                (conv_id,),
+            ).fetchall()
+            out_msgs = []
+            for m in msgs:
+                d = dict(m)
+                try:
+                    d["evidence_ids"] = json.loads(d.pop("evidence_json", "[]"))
+                except Exception:
+                    d["evidence_ids"] = []
+                out_msgs.append(d)
+            return {**dict(row), "messages": out_msgs}
+
+    def add_message(
+        self,
+        conv_id: int,
+        role: str,
+        content: str,
+        *,
+        model: str = "",
+        mode: str = "",
+        evidence_ids: list[str] | None = None,
+    ) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO ai_messages (conversation_id, created_at, role, content, model, mode, evidence_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (conv_id, now, role, content, model, mode, json.dumps(evidence_ids or [])),
+            )
+            return int(cur.lastrowid or 0)
+
+    def delete_conversation(self, conv_id: int) -> bool:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM ai_messages WHERE conversation_id = ?", (conv_id,))
+            cur = conn.execute("DELETE FROM ai_conversations WHERE id = ?", (conv_id,))
+            return cur.rowcount > 0
+
+    def export_conversation_markdown(self, conv_id: int) -> str | None:
+        conv = self.get_conversation(conv_id)
+        if conv is None:
+            return None
+        lines = [f"# BinScope Security Conversation: {conv['title']}", f"*Created:* {conv['created_at']}", ""]
+        for m in conv["messages"]:
+            who = "User" if m["role"] == "user" else f"Assistant ({m.get('mode') or m.get('model') or 'offline'})"
+            lines.extend([f"## {who}", "", m["content"], ""])
+        return "\n".join(lines)

@@ -6,19 +6,33 @@ import base64
 import hmac
 import ipaddress
 import json
+import os
+import platform
 import re
 import secrets
+import sys
+import tempfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import yaml
+
 from binscope import __version__
+from binscope.ai import (
+    GroqSecurityAssistant,
+    ProhibitedProviderError,
+    delete_groq_api_key,
+    get_credential_status,
+    set_groq_api_key,
+)
 from binscope.dashboard.ui import DASHBOARD_HTML
 from binscope.diff import diff_reports
 from binscope.engine import analyze_bytes, analyze_file, scan_directory
 from binscope.integrations.yara_engine import parse_yara_source, yara_backend_name
+from binscope.intelligence import evaluate_policy
 from binscope.reporters.csv_report import render_scan_csv
 from binscope.reporters.html_report import render_scan_html
 from binscope.reporters.markdown import render_scan_markdown
@@ -27,6 +41,7 @@ from binscope.reporters.sbom import render_cyclonedx_sbom
 from binscope.reporters.spdx import render_spdx_sbom
 from binscope.serialization import report_from_dict
 from binscope.storage import ReportStore
+from binscope.vuln.updater import get_vuln_db_status, rollback_vuln_db, update_vuln_db
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -83,8 +98,11 @@ def create_dashboard_server(
     auth_token: str | None = None,
     allowed_roots: list[str | Path] | None = None,
     allow_local_paths: bool | None = None,
+    assistant: GroqSecurityAssistant | None = None,
+    vuln_db_dir: str | Path | None = None,
+    allow_desktop_picker: bool = False,
 ) -> tuple[ThreadingHTTPServer, str | None]:
-    """Create a hardened ThreadingHTTPServer with Host/Origin/CSRF, CSP, and path sandboxing."""
+    """Create a hardened ThreadingHTTPServer with Host/Origin/CSRF, CSP, AI assistant, and path sandboxing."""
     non_local = not _is_loopback(host)
     required_token = auth_token
     if non_local and not required_token:
@@ -97,6 +115,7 @@ def create_dashboard_server(
         allowed_bind_hosts = set()  # Accept any Host header when explicitly bound unspecified, relying on bearer token
 
     store = ReportStore(db_path=db_path)
+    ai_assistant = assistant or GroqSecurityAssistant()
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -244,6 +263,77 @@ def create_dashboard_server(
                 self._send_json(store.get_settings())
                 return
 
+            if path == "/api/diagnostics":
+                mem_mb = None
+                try:
+                    import psutil  # type: ignore[import-not-found]
+                    mem_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 2)
+                except (ImportError, OSError):
+                    mem_mb = None
+                vdb = get_vuln_db_status(vuln_db_dir)
+                cred = get_credential_status()
+                self._send_json(
+                    {
+                        "version": __version__,
+                        "python": sys.version.split()[0],
+                        "platform": platform.platform(),
+                        "cpu_count": os.cpu_count(),
+                        "process_rss_mb": mem_mb,
+                        "sqlite_path": str(store.db_path),
+                        "sqlite_size_kb": round(store.db_path.stat().st_size / 1024, 2) if store.db_path.exists() else 0.0,
+                        "yara_backend": yara_backend_name(),
+                        "vulndb": vdb,
+                        "groq_credentials": cred,
+                        "desktop_picker_enabled": allow_desktop_picker and _is_loopback(host),
+                        "local_paths_enabled": local_paths_enabled,
+                    }
+                )
+                return
+
+            if path == "/api/vulndb/status":
+                self._send_json(get_vuln_db_status(vuln_db_dir))
+                return
+
+            if path == "/api/ai/status":
+                settings = store.get_settings()
+                self._send_json(
+                    {
+                        "credentials": get_credential_status(),
+                        "external_opt_in": settings.get("ai_external_opt_in", "false") == "true",
+                        "selected_model": settings.get("groq_selected_model", "auto"),
+                        "provider_policy": "groq-only",
+                        "eligible_models": [m.to_dict() for m in ai_assistant._cached_catalog],
+                        "rejected_models": [m.to_dict() for m in ai_assistant._rejected_catalog],
+                    }
+                )
+                return
+
+            if path == "/api/ai/conversations":
+                self._send_json({"conversations": store.list_conversations()})
+                return
+
+            if path.startswith("/api/ai/conversations/"):
+                parts = [p for p in path.split("/") if p]
+                try:
+                    cid = int(parts[3])
+                except (IndexError, ValueError):
+                    self._send_json({"error": "Invalid conversation ID"}, 400)
+                    return
+                conv = store.get_conversation(cid)
+                if conv is None:
+                    self._send_json({"error": "Conversation not found"}, 404)
+                    return
+                if len(parts) == 5 and parts[4] == "export":
+                    fmt = (parse_qs(parsed.query).get("format") or ["markdown"])[0].lower()
+                    if fmt == "json":
+                        self._send_text(json.dumps(conv, indent=2), "application/json", f"binscope_chat_{cid}.json")
+                    else:
+                        md = store.export_conversation_markdown(cid) or ""
+                        self._send_text(md, "text/markdown; charset=utf-8", f"binscope_chat_{cid}.md")
+                    return
+                self._send_json(conv)
+                return
+
             if path.startswith("/api/reports/"):
                 parts = [p for p in path.split("/") if p]
                 try:
@@ -292,6 +382,15 @@ def create_dashboard_server(
                     self._send_json({"error": "Invalid report ID"}, 400)
                     return
                 deleted = store.delete_report(rid)
+                self._send_json({"deleted": deleted}, 200 if deleted else 404)
+                return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "ai" and parts[2] == "conversations":
+                try:
+                    cid = int(parts[3])
+                except ValueError:
+                    self._send_json({"error": "Invalid conversation ID"}, 400)
+                    return
+                deleted = store.delete_conversation(cid)
                 self._send_json({"deleted": deleted}, 200 if deleted else 404)
                 return
             self._send_json({"error": "Not found"}, 404)
@@ -366,7 +465,194 @@ def create_dashboard_server(
                     self._send_json({"purged": purged})
                     return
 
+                if path == "/api/policy/evaluate":
+                    rid = int(body["report_id"])
+                    rep = store.get_typed_report(rid)
+                    if not rep:
+                        self._send_json({"error": "Report not found"}, 404)
+                        return
+                    raw_pol = body.get("policy_yaml") or body.get("policy") or {}
+                    pol_obj = yaml.safe_load(str(raw_pol)) if isinstance(raw_pol, str) else raw_pol
+                    if not isinstance(pol_obj, dict):
+                        raise ValueError("Policy must be a YAML/JSON object")
+                    diff_obj = None
+                    if body.get("baseline_id"):
+                        b_rep = store.get_typed_report(int(body["baseline_id"]))
+                        if b_rep:
+                            diff_obj = diff_reports(b_rep, rep)
+                    verdict = evaluate_policy(rep, pol_obj, diff=diff_obj)
+                    self._send_json(verdict.to_dict())
+                    return
+
+                if path == "/api/vulndb/update":
+                    local_json = body.get("feed_json")
+                    osv_ecos = list(body.get("osv_ecosystems") or [])
+                    include_kev = bool(body.get("include_kev", False))
+                    if local_json:
+                        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+                            tf.write(str(local_json) if isinstance(local_json, str) else json.dumps(local_json))
+                            tmp_path = Path(tf.name)
+                        try:
+                            man = update_vuln_db(
+                                source_files=[tmp_path],
+                                osv_ecosystems=osv_ecos,
+                                include_kev=include_kev,
+                                db_dir=vuln_db_dir,
+                            )
+                        finally:
+                            tmp_path.unlink(missing_ok=True)
+                    else:
+                        man = update_vuln_db(
+                            osv_ecosystems=osv_ecos,
+                            include_kev=include_kev,
+                            db_dir=vuln_db_dir,
+                        )
+                    self._send_json(man)
+                    return
+
+                if path == "/api/vulndb/rollback":
+                    self._send_json(rollback_vuln_db(vuln_db_dir))
+                    return
+
+                if path == "/api/ai/groq/key":
+                    action = str(body.get("action", "save")).lower()
+                    if action == "delete":
+                        self._send_json(delete_groq_api_key())
+                        return
+                    key_val = str(body.get("api_key", ""))
+                    res = set_groq_api_key(key_val)
+                    self._send_json(res)
+                    return
+
+                if path == "/api/ai/groq/refresh":
+                    ref = ai_assistant.refresh_catalog(force=True)
+                    self._send_json(ref)
+                    return
+
+                if path == "/api/ai/preview":
+                    q = str(body.get("question", "")).strip() or "Explain these scan findings."
+                    rep_dict = None
+                    diff_dict = None
+                    if body.get("report_id"):
+                        rec = store.get_report(int(body["report_id"]))
+                        if rec:
+                            rep_dict = rec["report"]
+                    if body.get("baseline_id") and body.get("target_id"):
+                        b = store.get_typed_report(int(body["baseline_id"]))
+                        t = store.get_typed_report(int(body["target_id"]))
+                        if b and t:
+                            diff_dict = diff_reports(b, t).to_dict()
+                    self._send_json(ai_assistant.build_privacy_preview(q, report_dict=rep_dict, diff_dict=diff_dict))
+                    return
+
+                if path in {"/api/ai/chat", "/api/ai/stream"}:
+                    question = str(body.get("question", "")).strip()
+                    if not question:
+                        raise ValueError("Provide a non-empty 'question'")
+                    settings = store.get_settings()
+                    opt_in = settings.get("ai_external_opt_in", "false") == "true"
+                    provider = str(body.get("provider", "groq"))
+                    selected_model = str(body.get("model") or settings.get("groq_selected_model") or "auto")
+
+                    rep_id = int(body["report_id"]) if body.get("report_id") else None
+                    rep_dict = None
+                    if rep_id:
+                        rec = store.get_report(rep_id)
+                        if rec:
+                            rep_dict = rec["report"]
+                    diff_dict = None
+                    if body.get("baseline_id") and body.get("target_id"):
+                        b = store.get_typed_report(int(body["baseline_id"]))
+                        t = store.get_typed_report(int(body["target_id"]))
+                        if b and t:
+                            diff_dict = diff_reports(b, t).to_dict()
+
+                    conv_id = int(body["conversation_id"]) if body.get("conversation_id") else None
+                    history_turns: list[dict[str, str]] = []
+                    if conv_id:
+                        existing = store.get_conversation(conv_id)
+                        if existing:
+                            history_turns = [{"role": m["role"], "content": m["content"]} for m in existing["messages"]]
+                    if not conv_id:
+                        title = question[:60]
+                        conv_id = store.create_conversation(title, report_id=rep_id)
+
+                    store.add_message(conv_id, "user", question)
+
+                    if path == "/api/ai/stream":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self._send_security_headers()
+                        self.end_headers()
+                        final_meta: dict[str, Any] = {}
+                        for ev in ai_assistant.stream_ask(
+                            question,
+                            report_dict=rep_dict,
+                            diff_dict=diff_dict,
+                            history=history_turns,
+                            selected_model=selected_model,
+                            provider=provider,
+                            allow_external_ai=opt_in,
+                        ):
+                            line = f"data: {json.dumps(ev)}\n\n".encode("utf-8")
+                            self.wfile.write(line)
+                            self.wfile.flush()
+                            if ev.get("type") == "done":
+                                final_meta = ev
+                        if final_meta:
+                            store.add_message(
+                                conv_id,
+                                "assistant",
+                                str(final_meta.get("answer", "")),
+                                model=str(final_meta.get("model", "")),
+                                mode=str(final_meta.get("mode", "")),
+                                evidence_ids=list(final_meta.get("evidence_ids") or []),
+                            )
+                        return
+
+                    res = ai_assistant.ask(
+                        question,
+                        report_dict=rep_dict,
+                        diff_dict=diff_dict,
+                        history=history_turns,
+                        selected_model=selected_model,
+                        provider=provider,
+                        allow_external_ai=opt_in,
+                    )
+                    store.add_message(
+                        conv_id,
+                        "assistant",
+                        res["answer"],
+                        model=str(res.get("model", "")),
+                        mode=str(res.get("mode", "")),
+                        evidence_ids=list(res.get("evidence_ids") or []),
+                    )
+                    self._send_json({"conversation_id": conv_id, **res})
+                    return
+
+                if path in {"/api/desktop/pick-file", "/api/desktop/pick-folder"}:
+                    if not (allow_desktop_picker and _is_loopback(host)):
+                        raise PermissionError("Native OS file picker is available only in local Desktop mode")
+                    import tkinter as tk
+                    from tkinter import filedialog
+
+                    tk_root = tk.Tk()
+                    tk_root.withdraw()
+                    tk_root.attributes("-topmost", True)
+                    try:
+                        picked = (
+                            filedialog.askopenfilename(title="Select Artifact for BinScope Scan")
+                            if path.endswith("pick-file")
+                            else filedialog.askdirectory(title="Select Directory for BinScope Scan")
+                        )
+                    finally:
+                        tk_root.destroy()
+                    self._send_json({"path": picked or "", "cancelled": not bool(picked)})
+                    return
+
                 self._send_json({"error": "Not found"}, 404)
+            except ProhibitedProviderError as exc:
+                self._send_json({"error": str(exc)}, 400)
             except PermissionError as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.FORBIDDEN)
             except FileNotFoundError as exc:
